@@ -8,6 +8,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { encrypt, hashPassword } from "../lib/security";
 import { demoGraph, seedPreview } from "./seed-preview";
+import type { queryPublished, queryRelations } from "../lib/chat-data";
 import { defaultSystemInstruction } from "../lib/system-instruction";
 import type { Snapshot, Model, SystemInstruction } from "../lib/types";
 
@@ -24,6 +25,7 @@ try {
 }
 const db = await PGlite.create(".local/postgres");
 await db.transaction(applyMigrations);
+const graphDemo = await demoGraph();
 function mockInstruction(text: string) {
   const period = text.includes("上周")
     ? "previousWeek"
@@ -75,6 +77,63 @@ function mockInstruction(text: string) {
     ? { action: "sync" }
     : { action: "clarify", field: "task" };
 }
+
+function mockChatPlan({
+  question,
+  history,
+}: {
+  question: string;
+  history: { sources: { target: { id?: string } }[] }[];
+}) {
+  const node =
+    question.match(/「([^」]+)」/)?.[1] ??
+    Object.values(graphDemo.nodes)
+      .filter((n) => n.type !== "a" && n.title && question.includes(n.title))
+      .sort((a, b) => b.title.length - a.title.length)[0]?.title;
+  const prior = history.at(-1)?.sources.find((s) => s.target.id)?.target.id;
+  const target = node ?? (/[它该这]|上述/.test(question) ? prior : undefined);
+  if (/支撑|关系|关联|父级/.test(question))
+    return target
+      ? { kind: "relations", node: target }
+      : { kind: "clarify", field: "node" };
+  const period = question.includes("上周")
+    ? "previousWeek"
+    : question.includes("本周")
+      ? "currentWeek"
+      : /最近[七7]天/.test(question)
+        ? "last7days"
+        : undefined;
+  const kind = /填报|未填|没填|填写率|缺报/.test(question) ? "stats" : "logs";
+  return { kind, node: target, period };
+}
+
+function mockChatAnswer({
+  graph,
+  report,
+}: {
+  graph?: Awaited<ReturnType<typeof queryRelations>>;
+  report?: Awaited<ReturnType<typeof queryPublished>>;
+}) {
+  const label = "【本机模拟】";
+  if (graph?.status === "ok")
+    return (
+      label +
+      graph.nodes
+        .flatMap((n) =>
+          n.paths.map((path) => path.map((item) => item.title).join(" → ")),
+        )
+        .join("\n")
+    );
+  if (report?.status === "ok" && report.kind === "stats") {
+    const missing = report.missing.map((item) => item.title).join("、");
+    return (
+      label +
+      (missing ? "未填报的 KR 包括 " + missing : "此范围内没有未填报的 KR。")
+    );
+  }
+  return label + "可在下方来源查看已发布进度。样例数据仅用于体验。";
+}
+
 const mockFetch: typeof fetch = async (_url, init) => {
   const body = JSON.parse(String(init?.body));
   let input: any;
@@ -83,6 +142,13 @@ const mockFetch: typeof fetch = async (_url, init) => {
       body.messages.find((m: any) => m.role === "user").content,
     );
   } catch {}
+  if (input?.phase === "plan" || input?.phase === "answer") {
+    const content =
+      input.phase === "plan"
+        ? JSON.stringify(mockChatPlan(input))
+        : mockChatAnswer(input);
+    return Response.json({ choices: [{ message: { content } }] });
+  }
   const content =
     typeof input?.instruction === "string"
       ? JSON.stringify(
@@ -137,7 +203,7 @@ if (!(await db.query("SELECT id FROM admins LIMIT 1")).rows.length) {
   );
 }
 if (!(await db.query("SELECT id FROM snapshots LIMIT 1")).rows.length) {
-  const graph = await demoGraph();
+  const graph = graphDemo;
   const nodes = Object.values(graph.nodes);
   for (const node of nodes) node.ownerIds = [];
   const today = new Intl.DateTimeFormat("en-CA", {
@@ -205,6 +271,7 @@ const server = new PGLiteSocketServer({
 await server.start();
 const env = {
   ...process.env,
+  OKR_PGLITE: "1",
   DATABASE_URL: "postgres://postgres:postgres@127.0.0.1:55440/postgres",
   APP_ORIGIN: "http://localhost:3100",
 };

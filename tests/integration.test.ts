@@ -25,6 +25,7 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     maxConnections: 20,
   });
   await server.start();
+  process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL =
     "postgres://postgres:postgres@127.0.0.1:55439/postgres";
   process.env.APP_ORIGIN = "http://localhost:3000";
@@ -125,8 +126,119 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     const read = (path: string) => request(path, "GET", undefined, cookie);
     assert.equal((await (await read("session")).json()).role, "admin");
     await t.test(
-      "统一登录后成员共享看板，不能读写后台，注销立即失效",
+      "成员分配、首次改密、本人改密与停用均由服务端强制",
       async () => {
+        const path = "admin/members";
+        const create = (body: unknown) => request(path, "POST", body, cookie);
+        const username = "测试成员",
+          password = randomUUID(),
+          chosen = randomUUID(),
+          changed = randomUUID();
+        const credentials = { username, password };
+        const signIn = (password: string, newPassword?: string) =>
+          request("session", "POST", { username, password, newPassword });
+        for (const input of [
+          { ...credentials, role: "admin" },
+          { ...credentials, username: " " },
+          { ...credentials, username: "test\u0000" },
+          { ...credentials, password: "short" },
+          { ...credentials, password: password + "\n" },
+          { ...credentials, password: " ".repeat(12) },
+        ]) {
+          const response = await create(input);
+          assert.equal(response.status, 400);
+          assert.ok(!(await response.text()).includes(password));
+        }
+        assert.equal(
+          (await create({ username: "admin", password })).status,
+          409,
+        );
+        const response = await create(credentials);
+        assert.equal(response.status, 201);
+        const member = await response.json();
+        assert.deepEqual(member, { id: member.id, username, enabled: true });
+        assert.deepEqual(await (await read(path)).json(), [member]);
+        assert.equal((await create(credentials)).status, 409);
+        assert.equal(
+          (await request(`${path}/${aid}/disable`, "POST", {}, cookie)).status,
+          404,
+        );
+        assert.equal(
+          (await request("admin/session", "POST", credentials)).status,
+          403,
+        );
+        const first = await signIn(password);
+        assert.equal(first.status, 409);
+        assert.equal(first.headers.get("set-cookie"), null);
+        assert.equal((await signIn(password, password)).status, 400);
+        assert.equal((await signIn(password, "short")).status, 400);
+        assert.equal((await signIn("wrong", chosen)).status, 401);
+        const token = async (current: string, next?: string) => {
+          const result = await signIn(current, next);
+          assert.equal(result.status, 200);
+          assert.deepEqual(await result.json(), { ok: true });
+          return result.headers.get("set-cookie")!.split(";")[0];
+        };
+        const a = await token(password, chosen),
+          b = await token(chosen);
+        assert.equal((await signIn(password)).status, 401);
+        const disable = `${path}/${member.id}/disable`;
+        for (const [session, status] of [
+          ["", 401],
+          [a, 403],
+        ] as const) {
+          assert.equal(
+            (await request(path, "GET", undefined, session)).status,
+            status,
+          );
+          assert.equal(
+            (await request(path, "POST", credentials, session)).status,
+            status,
+          );
+          assert.equal(
+            (await request(disable, "POST", {}, session)).status,
+            status,
+          );
+        }
+        assert.equal(
+          (
+            await request(
+              `${path}/${member.id}/password`,
+              "POST",
+              { password },
+              cookie,
+            )
+          ).status,
+          404,
+        );
+        assert.equal((await signIn("wrong", changed)).status, 401);
+        const status = async (session: string) =>
+          (await request("dashboard", "GET", undefined, session)).status;
+        assert.equal(await status(a), 200);
+        const replacement = await token(chosen, changed);
+        assert.equal(await status(a), 401);
+        assert.equal(await status(b), 401);
+        assert.equal((await signIn(chosen)).status, 401);
+        const other = await token(changed);
+        assert.equal((await request(disable, "POST", {}, cookie)).status, 200);
+        assert.equal(await status(replacement), 401);
+        assert.equal(await status(other), 401);
+        assert.equal((await signIn(changed)).status, 401);
+        assert.deepEqual(await (await read(path)).json(), [
+          { ...member, enabled: false },
+        ]);
+        assert.equal(await status(cookie), 200);
+        assert.deepEqual(
+          await query("SELECT admin_id FROM sessions WHERE admin_id=$1", [
+            member.id,
+          ]),
+          [],
+        );
+      },
+    );
+    await t.test(
+      "统一登录后成员共享看板，不能读写后台，注销立即失效",
+      async (t) => {
         const members: string[] = [];
         for (const username of ["member-a", "member-b"]) {
           const id = randomUUID(),
@@ -163,12 +275,97 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
             "admin/trials/id/preview/0",
           ])
             assert.equal((await get(path)).status, 403);
+          for (const [session, status] of [
+            ["", 401],
+            [token, 403],
+          ] as const) {
+            const models = "admin/models";
+            assert.equal(
+              (await request(models, "GET", undefined, session)).status,
+              status,
+            );
+            for (const path of [
+              models,
+              models + "/test",
+              models + "/default-chat",
+            ])
+              assert.equal(
+                (await request(path, "POST", {}, session)).status,
+                status,
+              );
+          }
           for (const path of [
             "admin/reports/id/focus",
             "admin/reports/id/publish",
           ])
             assert.equal((await request(path, "POST", {}, token)).status, 403);
         }
+        await t.test(
+          "两名成员和管理员互换会话、待回复消息和记忆 ID 均无效",
+          async () => {
+            const { startQuestion } = await import("../lib/conversations");
+            const users = [];
+            for (const token of [...members, cookie]) {
+              const { id, username } = await (
+                await request("session", "GET", undefined, token)
+              ).json();
+              const content = username + " 的个人偏好";
+              const memory = await (
+                await request("memories", "POST", { content }, token)
+              ).json();
+              const { conversationId, answerId, attempt } = await startQuestion(
+                id,
+                {
+                  requestId: randomUUID(),
+                  content: username + " 的私聊",
+                },
+              );
+              users.push({
+                token,
+                memory,
+                stop: { conversationId, answerId, attempt },
+              });
+            }
+            for (const owner of users) {
+              const conversation = "conversations/" + owner.stop.conversationId;
+              const memory = "memories/" + owner.memory.id;
+              for (const other of users) {
+                if (other === owner) continue;
+                for (const [path, method, body] of [
+                  [conversation, "GET"],
+                  [conversation, "PATCH", { title: "跨账号改名" }],
+                  [conversation, "DELETE"],
+                  [memory, "PATCH", { content: "跨账号修改" }],
+                  [memory, "DELETE"],
+                  ["chat/stop", "POST", owner.stop],
+                  [
+                    "chat/stop",
+                    "POST",
+                    { ...other.stop, answerId: owner.stop.answerId },
+                  ],
+                ] as const)
+                  assert.equal(
+                    (await request(path, method, body, other.token)).status,
+                    404,
+                  );
+              }
+            }
+            for (const { token, memory, stop } of users) {
+              assert.equal(
+                (await request("chat/stop", "POST", stop, token)).status,
+                200,
+              );
+              assert.deepEqual(
+                (
+                  await (
+                    await request("memories", "GET", undefined, token)
+                  ).json()
+                ).memories,
+                [memory],
+              );
+            }
+          },
+        );
         for (const token of members) {
           const result = await request("session", "DELETE", undefined, token);
           assert.match(result.headers.get("set-cookie")!, /Max-Age=0/);
@@ -634,6 +831,108 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
       cookie,
     );
     assert.equal(enabled.status, 200);
+    await t.test(
+      "模型密钥仅能在载入的同服务商、同地址连接上留空沿用",
+      async () => {
+        const path = "admin/models";
+        const { id, data } = models[0];
+        const loaded = { id, ...data, apiKey: "" };
+        const nextUrl = "https://other.invalid/v1";
+        const calls: [string, string | null][] = [];
+        const save = (body: unknown) => request(path, "POST", body, cookie);
+        const check = (id: string) =>
+          request(path + "/test", "POST", { id }, cookie);
+        try {
+          globalThis.fetch = async (url, init) => {
+            const auth = new Headers(init?.headers).get("authorization");
+            calls.push([String(url), auth]);
+            return Response.json({ choices: [{ message: { content: "OK" } }] });
+          };
+          const codes = [];
+          for (const body of [
+            data,
+            { ...loaded, baseUrl: nextUrl },
+            { ...loaded, provider: "openai" },
+            { ...loaded, id: run.workflowId },
+            { ...loaded, id: randomUUID() },
+            { ...data, apiKey: "  " },
+          ]) {
+            const result = await save(body);
+            codes.push(result.status);
+            const value = await result.json();
+            assert.doesNotMatch(
+              JSON.stringify(value),
+              /private-model-key|encryptedKey/,
+            );
+            if (result.ok) await check(value.id);
+          }
+          assert.deepEqual(codes, [400, 400, 400, 400, 400, 400]);
+          assert.deepEqual(calls, []);
+          for (const body of [
+            { ...loaded, model: "another" },
+            { ...workerModel, id: run.modelId, provider: "custom" },
+            { ...loaded, baseUrl: nextUrl, apiKey: "replacement" },
+          ]) {
+            const result = await save(body);
+            assert.equal(result.status, 200);
+            const saved = await result.json();
+            assert.doesNotMatch(
+              JSON.stringify(saved),
+              /private|replacement|encryptedKey/,
+            );
+            assert.equal((await check(saved.id)).status, 200);
+          }
+          assert.deepEqual(calls, [
+            [data.baseUrl + "/chat/completions", "Bearer private-model-key"],
+            [workerModel.baseUrl + "/chat/completions", "Bearer private"],
+            [nextUrl + "/chat/completions", "Bearer replacement"],
+          ]);
+        } finally {
+          globalThis.fetch = originalFetch;
+        }
+      },
+    );
+    await t.test(
+      "默认对话模型按指定版本持久化，独立于其他版本与定时报告",
+      async () => {
+        const { getDefaultChatModel } = await import("../lib/db");
+        const path = "admin/models";
+        const choose = (id: string) =>
+          request(path + "/default-chat", "POST", { id }, cookie);
+        const { id, version, data } = models[0];
+        assert.equal(await getDefaultChatModel(), null);
+        assert.deepEqual(await (await choose(id)).json(), { id });
+        for (const invalid of [run.workflowId, randomUUID(), "invalid"])
+          assert.equal((await choose(invalid)).status, 400);
+        assert.equal(
+          (await request(path, "POST", { ...data, id }, cookie)).status,
+          200,
+        );
+        const selected = await getDefaultChatModel();
+        assert.equal(selected?.id, id);
+        assert.equal(selected?.version, version);
+        assert.equal(selected?.data.model, data.model);
+        const list = await (await read(path)).json();
+        assert.doesNotMatch(
+          JSON.stringify(list),
+          /encryptedKey|private|replacement/,
+        );
+        assert.deepEqual(
+          list.filter((m: any) => m.defaultChat).map((m: any) => m.id),
+          [id],
+        );
+        const { stdout } = await promisify(execFile)(process.execPath, [
+          "--import",
+          "tsx",
+          "--input-type=module",
+          "-e",
+          `import { getDefaultChatModel, pool } from "./lib/db.ts";
+         console.log((await getDefaultChatModel())?.id);
+         await pool.end();`,
+        ]);
+        assert.equal(stdout.trim(), id);
+      },
+    );
     // Simulate a due slot without waiting for the clock. Concurrent dispatches create one job.
     await query("UPDATE report_schedule SET next_run_at=$1 WHERE id=1", [
       "2026-10-26T01:00:00Z",
@@ -650,6 +949,7 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     assert.equal(scheduledJob.input.start, "2026-10-26");
     assert.equal(scheduledJob.input.end, "2026-11-01");
     assert.equal(scheduledJob.input.workflowId, savedInstruction.id);
+    assert.equal(scheduledJob.input.modelId, run.modelId);
     assert.equal(scheduledJob.input.configId, sourceSaved.id);
     assert.equal(
       await dispatchScheduledReport(new Date("2026-11-02T01:00:00Z")),
@@ -725,6 +1025,7 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
         cookie,
       )
     ).json();
+    assert.equal(job.input.modelId, run.modelId);
     await request(
       "admin/system-instruction",
       "POST",

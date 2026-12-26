@@ -117,3 +117,27 @@ test("连续三分钟无数据会超时，不以心跳无限延长请求", async
   t.mock.timers.tick(180001);
   await rejected;
 });
+test("对话按段上报中文正文，兼容整段 JSON，原周报保持非流式", async () => {
+  const compatible = { ...model, baseUrl: "https://model.invalid/v1" };
+  const chunks: string[] = [];
+  const onText = (text: string) => chunks.push(text);
+  const answer = await chat(
+    compatible,
+    [],
+    async (_url, init) => {
+      assert.equal(JSON.parse(String(init?.body)).stream, true);
+      return stream(
+        'data: {"choices":[{"delta":{"reasoning_content":"隐私"}}]}\r\n\r\ndata: {"choices":[{"delta":{"content":"进度"}}]}\n\ndata: {"choices":[{"delta":{"content":"正常"}}]}\n\ndata: [DONE]\n\n',
+      );
+    },
+    { onText },
+  );
+  assert.deepEqual(chunks, ["进度", "正常"]);
+  assert.equal(answer, chunks.join(""));
+  await chat(compatible, [], async () => modelResponse("整段返回"), { onText });
+  assert.equal(chunks.at(-1), "整段返回");
+  await chat(compatible, [], async (_url, init) => {
+    assert.equal(JSON.parse(String(init?.body)).stream, false);
+    return modelResponse("周报");
+  });
+});

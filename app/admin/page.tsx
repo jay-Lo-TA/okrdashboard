@@ -1,7 +1,11 @@
 "use client";
 import { useEffect, useState, type FormEvent } from "react";
 import { catalogMetadata, fieldKeys, roles } from "../../lib/types";
-import { modelProviders, providerForUrl } from "../../lib/model-providers";
+import {
+  modelProviders,
+  providerForUrl,
+  sameModelConnection,
+} from "../../lib/model-providers";
 import "./style.css";
 import { sessionFetch, signOut, watchSession } from "../../public/session.js";
 import { reportPeriod } from "../../lib/schedule-time";
@@ -15,6 +19,7 @@ import {
 } from "./system-instruction-editor";
 import type { ManualRun, SystemInstruction } from "../../lib/types";
 type Row = Record<string, any>;
+type Member = { id: string; username: string; enabled: boolean };
 const roleNames = {
   objectives: "O 目标表",
   keyResults: "KR 关键结果表",
@@ -106,6 +111,7 @@ export default function Admin() {
     [initialInstruction, setInitialInstruction] =
       useState<SystemInstruction | null>(null),
     [jobs, setJobs] = useState<Job[]>([]),
+    [members, setMembers] = useState<Member[]>([]),
     [snapshots, setSnapshots] = useState<Row[]>([]),
     [reports, setReports] = useState<Row[]>([]);
   const [savedSource, setSavedSource] = useState<Row>(initialSource);
@@ -123,6 +129,10 @@ export default function Admin() {
     JSON.stringify(sourceForSave) !== JSON.stringify(savedSource);
   const provider = model.provider || providerForUrl(model.baseUrl);
   const selectedProvider = modelProviders.find((p) => p.id === provider)!;
+  const loadedModel = models.find((m) => m.id === model.id)?.data;
+  const canRetainKey =
+    loadedModel?.keyConfigured &&
+    sameModelConnection(loadedModel, model.baseUrl, provider);
   function applySourceRecord(record: Row | null) {
     const metadata = record?.data.catalog
       ? catalogMetadata(record.data.catalog)
@@ -274,6 +284,8 @@ export default function Admin() {
     setTab(next);
     setError("");
     setMessage("");
+    if (next === "成员管理")
+      action(async () => setMembers(await api("admin/members")), "");
   }
   async function enqueue(run: ManualRun) {
     const job = await api("admin/manual-runs", "POST", run);
@@ -412,7 +424,12 @@ export default function Admin() {
           <h1>管理后台</h1>
         </div>
         <div className="admin-account">
-          <a className="button secondary" href="/" target="_blank" rel="noopener">
+          <a
+            className="button secondary"
+            href="/dashboard?view=canvas"
+            target="_blank"
+            rel="noopener"
+          >
             打开看板
           </a>
           <button
@@ -433,6 +450,7 @@ export default function Admin() {
               "数据源",
               "AI 模型",
               "系统指令",
+              "成员管理",
             ] as const
           ).map((t) => (
             <button
@@ -756,6 +774,92 @@ export default function Admin() {
               </div>
             </>
           )}
+          {tab === "成员管理" && (
+            <>
+              <h2>成员管理</h2>
+              <p>
+                成员首次登录时必须修改初始密码。已有账号仅限本人凭当前密码在登录页改密。
+              </p>
+              <form
+                className="panel"
+                method="post"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const form = event.currentTarget;
+                  const data = Object.fromEntries(new FormData(form));
+                  form.reset();
+                  action(async () => {
+                    const member = await api("admin/members", "POST", data);
+                    setMembers((old) => [member, ...old]);
+                  }, "成员已创建");
+                }}
+              >
+                <div className="grid">
+                  <label className="field">
+                    成员账号
+                    <input
+                      name="username"
+                      required
+                      maxLength={200}
+                      autoComplete="off"
+                    />
+                  </label>
+                  <label className="field">
+                    初始密码
+                    <input
+                      name="password"
+                      type="password"
+                      placeholder="至少 12 个字符"
+                      required
+                      minLength={12}
+                      maxLength={1000}
+                      autoComplete="new-password"
+                    />
+                  </label>
+                </div>
+                <button disabled={busy}>创建成员</button>
+              </form>
+              <section className="panel">
+                <h3>成员列表</h3>
+                {!members.length && !busy && !error && <p>暂无成员。</p>}
+                {members.map(({ id, username, enabled }) => (
+                  <div className="row" key={id}>
+                    <b>{username}</b>
+                    <div>
+                      <span className={enabled ? "badge succeeded" : "badge"}>
+                        {enabled ? "已启用" : "已停用"}
+                      </span>
+                      {enabled && (
+                        <button
+                          className="secondary"
+                          aria-label={`停用 ${username}`}
+                          disabled={busy}
+                          onClick={() => {
+                            if (
+                              !confirm(
+                                `停用成员「${username}」？该账号将从所有设备退出，无法再次登录。`,
+                              )
+                            )
+                              return;
+                            action(async () => {
+                              await api(`admin/members/${id}/disable`, "POST");
+                              setMembers((old) =>
+                                old.map((m) =>
+                                  m.id === id ? { ...m, enabled: false } : m,
+                                ),
+                              );
+                            }, "成员已停用");
+                          }}
+                        >
+                          停用
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </section>
+            </>
+          )}
           {tab === "AI 模型" && (
             <>
               <h2>AI 模型</h2>
@@ -769,7 +873,10 @@ export default function Admin() {
                   const saved = await api("admin/models", "POST", model);
                   setModels((old) => [saved, ...old]);
                   setModel({ ...saved.data, id: saved.id, apiKey: "" });
-                  setRun((old) => ({ ...old, modelId: saved.id }));
+                  setRun((old) => ({
+                    ...old,
+                    modelId: old.modelId || saved.id,
+                  }));
                 }, "模型配置已保存")}
               >
                 <label className="field">
@@ -812,7 +919,11 @@ export default function Admin() {
                       readOnly={provider !== "custom"}
                       value={model.baseUrl}
                       onChange={(e) =>
-                        setModel({ ...model, baseUrl: e.target.value })
+                        setModel({
+                          ...model,
+                          baseUrl: e.target.value,
+                          apiKey: "",
+                        })
                       }
                     />
                   </label>
@@ -824,13 +935,11 @@ export default function Admin() {
                     true,
                   )}
                   {input(
-                    model.keyConfigured
-                      ? "API key（已配置，留空保留）"
-                      : "API key",
+                    canRetainKey ? "API key（已配置，留空保留）" : "API key",
                     model.apiKey,
                     (v) => setModel({ ...model, apiKey: v }),
                     "password",
-                    !model.keyConfigured,
+                    !canRetainKey,
                   )}
                 </div>
                 {selectedProvider.docs && (
@@ -869,15 +978,46 @@ export default function Admin() {
                 </button>
               </form>
               <div className="panel">
+                <h3>已保存的连接版本</h3>
+                <p>默认对话模型仅用于首页对话，不影响周报和定时任务。</p>
+                {!models.some((m) => m.defaultChat) && (
+                  <p>尚未指定默认对话模型。</p>
+                )}
                 {models.map((m) => (
                   <div className="row" key={m.id}>
                     <div>
                       <b>{m.name}</b>
+                      {m.defaultChat && (
+                        <span className="badge succeeded">默认对话模型</span>
+                      )}
                       <p className="muted">
                         {m.data.model} · v{m.version} · {m.data.baseUrl}
                       </p>
                     </div>
                     <div>
+                      {!m.defaultChat && (
+                        <button
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            action(async () => {
+                              const { id } = await api(
+                                "admin/models/default-chat",
+                                "POST",
+                                { id: m.id },
+                              );
+                              setModels((old) =>
+                                old.map((item) => ({
+                                  ...item,
+                                  defaultChat: item.id === id,
+                                })),
+                              );
+                            }, "默认对话模型已更新")
+                          }
+                        >
+                          设为默认对话模型
+                        </button>
+                      )}
                       <button
                         className="secondary"
                         onClick={() =>

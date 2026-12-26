@@ -1,11 +1,36 @@
 import { test, expect } from "@playwright/test";
 import { signIn } from "./login";
+test("成员登录返回日志，两个视图可直达刷新，无效视图回到关系图", async ({
+  page,
+}) => {
+  await page.goto("/dashboard?view=report");
+  await page.getByLabel("账号", { exact: true }).fill("member-a");
+  await page.getByLabel("密码", { exact: true }).fill("test-password-123");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  for (const view of ["report", "canvas"]) {
+    const path = "/dashboard?view=" + view;
+    if (view === "canvas") await page.goto(path);
+    await expect(page).toHaveURL(path);
+    await expect(page.locator(`#${view}-view`)).toBeVisible();
+    await page.reload();
+    await expect(page.locator(`#${view}-tab`)).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.locator(`#${view}-view`)).toBeVisible();
+  }
+  for (const path of ["/dashboard", "/dashboard?view=invalid"]) {
+    await page.goto(path);
+    await expect(page).toHaveURL("/dashboard?view=canvas");
+    await expect(page.locator("#canvas-view")).toBeVisible();
+  }
+});
 test("管理员看板品牌导航支持键盘切换并保留搜索条件", async ({
   page,
   baseURL,
 }) => {
   await signIn(page.request, baseURL!);
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await expect(page.locator(".app-brand")).toHaveText("OKR Dashboard");
   await expect(
     page.getByRole("link", { name: "管理后台", exact: true }),
@@ -14,20 +39,39 @@ test("管理员看板品牌导航支持键盘切换并保留搜索条件", async
   const graph = page.getByRole("tab", { name: "关系图" });
   const report = page.getByRole("tab", { name: "进度日志" });
   await page.locator("#search").fill("NEXUS");
+  const length = await page.evaluate(() => history.length);
   await graph.press("ArrowRight");
+  await expect(page).toHaveURL("/dashboard?view=report");
   await expect(report).toBeFocused();
   await expect(report).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("#report-view")).toBeVisible();
+  const top = await page.locator("#report-view").evaluate((el) => {
+    el.scrollTo({ top: 370, behavior: "instant" });
+    return el.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
   await report.press("ArrowLeft");
+  await expect(page).toHaveURL("/dashboard?view=canvas");
   await expect(graph).toBeFocused();
   await expect(graph).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("#search")).toHaveValue("NEXUS");
+  await graph.click();
+  await page.goBack();
+  await expect(page).toHaveURL("/dashboard?view=report");
+  await expect(page.locator("#report-view")).toHaveJSProperty("scrollTop", top);
+  await page.goBack();
+  await expect(page).toHaveURL("/dashboard?view=canvas");
+  await expect(page.locator("#search")).toHaveValue("NEXUS");
+  await page.goForward();
+  await expect(page).toHaveURL("/dashboard?view=report");
+  await expect(report).toHaveAttribute("aria-selected", "true");
+  expect(await page.evaluate(() => history.length)).toBe(length + 2);
 });
 test("关系图搜索、筛选、缩放、详情和页签状态", async ({ page, baseURL }) => {
   await signIn(page.request, baseURL!, "member-a");
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await expect(page.locator("#root")).toBeVisible();
   await page.locator("#expand").click();
   await expect(page.locator(".node[data-id]").first()).toBeVisible();
@@ -43,6 +87,7 @@ test("关系图搜索、筛选、缩放、详情和页签状态", async ({ page,
   await expect(page.locator("#report-view h1")).toHaveText("进度日志汇总");
   await page.locator("#canvas-tab").click();
   await expect(page.locator("#zoom")).toHaveText("110%");
+  await expect(page.locator("#status-filter")).toHaveValue("进行中");
   await page.locator("#status-filter").selectOption("");
   await page
     .locator(".node[data-id]")
@@ -59,6 +104,10 @@ test("后台登录默认进入工作台，设置导航及报告预览可用", as
   await page.getByLabel("密码", { exact: true }).fill("test-password-123");
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expect(page.getByRole("heading", { name: "任务工作台" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "打开看板" })).toHaveAttribute(
+    "href",
+    "/dashboard?view=canvas",
+  );
   for (const name of [
     "数据源",
     "同步记录",
@@ -75,6 +124,18 @@ test("后台登录默认进入工作台，设置导航及报告预览可用", as
     ).toBeVisible();
   }
   await page.getByRole("link", { name: "预览报告" }).click();
+  await expect(page.locator("#report-view")).toBeVisible();
+  const preview = page.url();
+  const graph = await page.locator("#dataset").textContent();
+  await page.locator("#canvas-tab").click();
+  await expect(page).toHaveURL(preview);
+  expect(await page.locator("#dataset").textContent()).toBe(graph);
+  await page.locator("#report-tab").click();
+  await expect(page).toHaveURL(preview);
+  await expect(page.locator("#report-view")).toHaveAttribute(
+    "data-report-id",
+    preview.split("/").at(-1)!,
+  );
   await expect(page.locator("#report-view h1")).toHaveText("进度日志汇总");
   await expect(page.getByRole("button", { name: "当前已发布" })).toBeDisabled();
   await page.getByRole("link", { name: "返回工作台" }).click();
@@ -87,7 +148,7 @@ for (const width of [1440, 1280, 950, 620, 390])
   test(`响应布局及打印 ${width}`, async ({ page, baseURL }) => {
     await signIn(page.request, baseURL!);
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/");
+    await page.goto("/dashboard?view=canvas");
     // The graph viewport itself scrolls horizontally by design.
     const checkWidth = async (selectors: string) => {
       const overflow = await page.locator(selectors).evaluateAll((elements) =>

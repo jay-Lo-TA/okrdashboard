@@ -35,7 +35,7 @@ test("公开页 API 更新已发布内容，草稿隔离、日志原文与关系
   });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await page.locator("#report-tab").click();
   await expect(page.locator("#report-view")).toHaveAttribute(
     "data-report-id",
@@ -76,7 +76,7 @@ test("API 暂时失败保留已读报告，恢复后可继续更新", async ({ p
       ? route.fulfill({ status: 503, json: { error: "test" } })
       : route.fulfill({ json: { report: { id: "a", data } } }),
   );
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await page.locator("#report-tab").click();
   await expect(page.locator("#report-view")).toHaveAttribute(
     "data-report-id",
@@ -263,7 +263,7 @@ for (const mode of ["public", "preview"] as const)
       await page.route("**/api/reports/current", (route) =>
         route.fulfill({ json: { report: { id: "owner-jump", data: r } } }),
       );
-      await page.goto("/");
+      await page.goto("/dashboard?view=canvas");
       await page.locator("#report-tab").click();
       await expect(page.locator("#report-view")).toHaveAttribute(
         "data-report-id",
@@ -367,7 +367,7 @@ test("空报告更新后显示填写率、实际填报人和三位小数主表�
   await page.route("**/api/reports/current", (route) =>
     route.fulfill({ json: { report: ready ? { id: "ready", data } : null } }),
   );
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await page.locator("#report-tab").click();
   await expect(page.locator("#report-view h1")).toHaveText("暂无已发布报告");
   await expect(page.locator(".report-download-button")).toHaveCount(0);

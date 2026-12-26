@@ -1,6 +1,6 @@
 # Windows 部署说明
 
-适用项目：OKR Dashboard V1。整理日期：2026-11-02。
+本文最初为 OKR Dashboard V1 整理。2026-12-26 更新了对话首页的登录和验收说明。第 6 节仅保留旧版迁移记录。
 
 本文按“在另一台 Windows 11 电脑上长期运行，局域网内其他电脑通过浏览器访问”编写。使用 Docker Desktop 的 WSL 2 后端和 **Linux 容器**，容器内运行 Web、Worker 和 PostgreSQL 18。Windows 不需要另装 Node.js、npm 或 PostgreSQL。
 
@@ -44,7 +44,7 @@ Set-Location C:\apps\okr-dashboard
 
 复制源代码时保留 `package-lock.json`、Dockerfile、compose.yaml、`.dockerignore`、`.env.example` 以及 `app/`、`assets/`、`public/`、`lib/`、`migrations/`、`scripts/` 等目录。整份源码复制即可，`tests/` 可保留，不会自动运行。
 
-不要复制 Mac 的 `node_modules/`、`.next/` 或 `.env` 作为 Windows 运行环境；依赖和产物由 Docker 在 Linux 容器中重新构建。不要将 `.local/` 数据库目录作为 PostgreSQL 数据目录直接使用。需要保留 Mac 数据时，使用第 6 节的迁移流程。
+不要复制 Mac 的 `node_modules/`、`.next/` 或 `.env` 作为 Windows 运行环境。依赖和产物由 Docker 在 Linux 容器中重新构建。不要将 `.local/` 数据库目录作为 PostgreSQL 数据目录直接使用。第 6 节的旧版导出脚本会遗漏对话首页数据。
 
 `.dockerignore` 已排除 `.local/`、`.env`、备份和依赖目录，避免本机调试数据及密钥进入镜像。数据迁移文件也不要放进源码构建目录。
 
@@ -93,7 +93,7 @@ Compose 会将 `DATABASE_URL` 设置为容器内部的 `db:5432/okr`，此路线
 
 管理员必须用与 `APP_ORIGIN` 完全一致的地址访问。例如配置了局域网 IP，就用 `http://192.168.1.50:3100/admin`；用 `localhost` 登录或保存可能提示“请求来源不匹配”。
 
-**如果要迁移 Mac 数据，此时先执行第 6 节，跳过第 4 节的全新初始化。**
+已有正式 PostgreSQL 数据库的备份和更新见第 7、8 节。第 4 节只适用于全新安装。
 
 ## 4. 全新安装与首次登录
 
@@ -130,9 +130,10 @@ Invoke-RestMethod http://localhost:3100/api/health
 
 1. 数据源：填写飞书应用和 Base/Wiki，测试连接、选择表与字段，点击保存配置。
 2. 同步记录：手动拉取，确认成功后检查关系图。
-3. AI 模型：选择服务商、模型及 API key，保存后测试连接。
+3. 在「AI 模型」中选择服务商、模型及 API key，保存后测试连接。为首页单独选定一个版本并点击「设为默认对话模型」。
 4. 系统指令：核对初版指令及输出结构，点击保存系统指令。
 5. 报告管理：生成草稿、预览、发布。发布后可在前台编辑例会重点。
+6. 在「成员管理」分配账号和初始密码。成员首次登录时须自行改密，然后进入对话首页。
 
 从另一台电脑迁移通常不需要因 Windows 地址变化修改飞书回调 URL：本项目使用企业自建应用凭证直接读取 API。但新机器仍须能访问飞书，且应用对 Base 的授权必须有效。
 
@@ -146,7 +147,7 @@ Invoke-RestMethod http://localhost:3100/api/health
 New-NetFirewallRule -DisplayName 'OKR Dashboard LAN 3100' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 3100 -Profile Private -RemoteAddress LocalSubnet
 ```
 
-仅在可信公司网络中将网卡设置为“专用网络”。其他电脑访问 `http://192.168.1.50:3100`，无需安装客户端。看板免登录，允许访问该端口的人可以看到已公开的 OKR 和日志原文。
+仅在可信公司网络中将网卡设置为“专用网络”。其他电脑通过浏览器访问配置的站点地址。登录后可查看团队关系图和已发布日志，个人对话和记忆仅本人可见。只有管理员可进入后台。
 
 如需互联网访问，应配置 HTTPS 域名和反向代理，将 `APP_ORIGIN` 改为对应 HTTPS 地址；不直接把本说明的 HTTP 端口映射到公网。
 
@@ -167,7 +168,9 @@ docker compose up -d
 
 设置 Docker Desktop 登录时启动，Windows 接通电源时关闭自动睡眠。`restart: unless-stopped` 在 Docker 引擎启动后恢复服务；手动停止的服务需再执行启动命令。Docker Desktop 的登录启动不等于无人登录时可提供服务；若要求断电重启后无人值守运行，使用可自动启动的 Linux 虚拟机/服务器部署方案。
 
-## 6. 将现有 Mac 数据迁移到 Windows（可选）
+## 6. 将 Mac 数据迁移到 Windows（旧版记录）
+
+> **对话首页版本请勿使用本节脚本。** 旧版逐表导出清单遗漏 `conversations`、`chat_messages`、`memories` 和 `chat_limits`，无法完整迁移。旧表结构也不能跨版本直接导入。本次只验证了临时 PGlite 旧库副本升级与恢复，未验证 Mac 到 Windows 的跨库迁移。下文为旧版操作记录。
 
 迁移范围：数据源及字段映射、模型、系统指令的全部版本、快照、任务历史、报告、发布记录和人工修改日志。管理员账号保留，但登录会话不迁移。导入后定时生成暂时关闭，核对后自行启用。
 
@@ -283,7 +286,7 @@ docker compose up -d --force-recreate web worker
 ## 8. 更新应用
 
 1. 暂停定时生成，等待运行中任务完成，执行第 7 节备份。
-2. 保留 `.env` 和数据库卷，将新版本源码覆盖到同一目录；保留旧版本源码以便回退。
+2. 保留 `.env`、数据库卷和原 Compose 项目名，另存旧版源码。使用完整的新版源码树构建，确认原来的 `app/route.ts` 没有残留，否则它会与新版 `app/page.tsx` 占用同一路径。
 3. 按顺序执行，任何一步失败都停止下一步：
 
 ```powershell
@@ -296,6 +299,8 @@ docker compose up -d --force-recreate web worker
 docker compose ps -a
 Invoke-RestMethod http://localhost:3100/api/health
 ```
+
+升级后按第 9 节检查身份和权限。若只有问答异常，保留新版登录和团队看板，避免把允许匿名访问的旧版网站重新开放。
 
 不要在 Windows 上执行 `npm run dev:local` 作为正式部署，也不要在有当前服务占用端口时运行默认浏览器测试。部署验收无需运行 `tests/`。
 
@@ -316,10 +321,11 @@ Invoke-RestMethod http://localhost:3100/api/health
 
 交付前逐项验收：
 
-- [ ] 本机健康检查通过，局域网另一台电脑能访问看板和后台。
+- [ ] 本机健康检查通过。另一台电脑未登录需先登录，成员可查看看板且看不到后台入口，管理员可进入后台。
+- [ ] 成员使用分配的账号完成改密、提问、追问和来源跳转。换号后无法打开前一账号的会话和记忆。
 - [ ] 管理员使用正式密码，数据源、字段映射和系统指令刷新后保留。
 - [ ] 飞书同步成功；部门、周期名称正确，进度显示三位小数。
-- [ ] 真实模型生成草稿成功，预览后发布，公开页面更新。
+- [ ] 真实模型生成草稿成功，预览后发布，团队看板更新。
 - [ ] 前台例会重点编辑确认成功，数据库保留修改记录。
 - [ ] Web/Worker 重启后配置和已发布报告仍在。
 - [ ] Windows 重启并启动 Docker 后服务恢复；明确是否需要人工登录。

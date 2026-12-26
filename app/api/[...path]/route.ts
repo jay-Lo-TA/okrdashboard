@@ -7,4 +7,9 @@ async function dispatch(
 ) {
   return handle(req, (await ctx.params).path);
 }
-export { dispatch as GET, dispatch as POST, dispatch as DELETE };
+export {
+  dispatch as GET,
+  dispatch as POST,
+  dispatch as PATCH,
+  dispatch as DELETE,
+};

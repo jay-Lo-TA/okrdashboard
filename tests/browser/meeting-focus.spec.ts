@@ -50,11 +50,11 @@ for (const width of [1440, 390])
       sourceId,
       true,
     );
-    await page.route("/", (route) =>
+    await page.route("/dashboard?view=canvas", (route) =>
       route.fulfill({ contentType: "text/html", body: html }),
     );
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/");
+    await page.goto("/dashboard?view=canvas");
     await page.locator("#report-tab").click();
     // Transient UI must not be serialized into the offline document.
     await page
@@ -262,7 +262,7 @@ async function setup(page: Page, options: { failSave?: boolean } = {}) {
       ),
     });
   });
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await page.locator("#report-tab").click();
   await expect(page.locator("#report-view")).toHaveAttribute(
     "data-report-id",
@@ -307,6 +307,10 @@ test("在四栏内部直接确认更新，切换关系图保留输入，不走�
   await page.locator("#canvas-tab").click();
   await page.locator("#plus").click();
   await page.locator("#report-tab").click();
+  await expect(field).toHaveValue("人工核对：等待验收。");
+  await page.goBack();
+  await expect(page.locator("#canvas-view")).toBeVisible();
+  await page.goForward();
   await expect(field).toHaveValue("人工核对：等待验收。");
   await page.getByRole("button", { name: "确认修改", exact: true }).click();
   await expect(page.locator("#report-view")).toHaveAttribute(
@@ -476,7 +480,7 @@ for (const width of [1440, 1156, 950, 620, 390])
     await page.route("**/api/reports/current", (r) =>
       r.fulfill({ json: { report: { id: "four-columns", data: report } } }),
     );
-    await page.goto("/");
+    await page.goto("/dashboard?view=canvas");
     await page.locator("#report-tab").click();
     await expect(page.locator("#report-view")).toHaveAttribute(
       "data-report-id",
@@ -624,7 +628,7 @@ for (const width of [1037, 390])
     await page.route("**/api/reports/current", (route) =>
       route.fulfill({ json: { report: current } }),
     );
-    await page.goto("/");
+    await page.goto("/dashboard?view=canvas");
     await page.locator("#report-tab").click();
     await expect(page.locator("#report-view")).toHaveAttribute(
       "data-report-id",

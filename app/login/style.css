@@ -61,3 +61,10 @@
 }
 .sign-in button:hover { background: #10493e; }
 .sign-in button:disabled { opacity: .7; cursor: progress; }
+.sign-in .switch-mode {
+  margin-top: 6px;
+  color: #12584b;
+  background: transparent;
+  font-size: 14px;
+}
+.sign-in .switch-mode:hover { background: #f2f7f4; }

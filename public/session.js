@@ -1,7 +1,23 @@
 const changes = "okr:session-change";
+const reading = "okr:chat:reading";
+
+export function saveReading(position) {
+  try {
+    sessionStorage.setItem(reading, JSON.stringify(position));
+  } catch {}
+}
+
+export function readPosition(accountId, consume = false) {
+  try {
+    const position = JSON.parse(sessionStorage.getItem(reading));
+    if (consume) sessionStorage.removeItem(reading);
+    if (position?.accountId === accountId) return position;
+  } catch {}
+}
 
 function clearPending() {
   try {
+    sessionStorage.removeItem(reading);
     for (const key of Object.keys(sessionStorage))
       if (key.startsWith("okr:workbench:confirmation:"))
         sessionStorage.removeItem(key);
@@ -47,6 +63,13 @@ export async function signOut() {
 }
 
 export function watchSession(id, role) {
+  const back = document.querySelector(".chat-link");
+  if (back) {
+    const position = readPosition(id);
+    if (position)
+      back.href =
+        "/?conversation=" + encodeURIComponent(position.conversationId);
+  }
   async function check() {
     if (document.hidden) return;
     try {

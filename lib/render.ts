@@ -22,6 +22,7 @@ export async function renderDashboard(
   preview = false,
   published = false,
   account?: Account,
+  snapshotId?: string,
 ) {
   const template = await readFile("assets/dashboard.html", "utf8");
   const empty: Graph = {
@@ -40,9 +41,14 @@ export async function renderDashboard(
   const note = `按记录 ID 关联；共享 KR 在各路径展示。拖动节点仅调整位置。 ${source ? `<a href="${h(source)}" target="_blank" rel="noopener">原始表格</a>` : ""}${sync?.status === "failed" || sync?.status === "interrupted" ? `<span role="status"> 本次同步失败：${h(sync.error)}</span>` : ""}`;
   const isAdmin = account?.role === "admin";
   return template
+    .replace("__SYNC_VIEW__", () => String(!!account && !preview))
+    .replace("__SNAPSHOT_ID__", () => safeJson(snapshotId || ""))
     .replace(
       "__ACCOUNT_ACTIONS__",
       () =>
+        (account && !preview
+          ? '<a class="chat-link" href="/">返回对话</a>'
+          : "") +
         (isAdmin ? '<a class="admin-link" href="/admin">管理后台</a>' : "") +
         (account ? '<button type="button" class="sign-out">退出</button>' : ""),
     )

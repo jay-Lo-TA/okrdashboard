@@ -20,7 +20,7 @@ import type {
   KrAnalysis,
 } from "./types";
 export function statistics(
-  snapshot: Pick<Snapshot, "graph" | "logs">,
+  snapshot: { graph: Pick<Snapshot["graph"], "nodes">; logs: Snapshot["logs"] },
   run: Pick<Run, "start" | "end" | "statuses">,
 ) {
   const nodes = Object.values(snapshot.graph.nodes).filter(

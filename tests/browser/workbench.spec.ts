@@ -65,7 +65,7 @@ test("工作台一次确认，同步后超时可继续，从预览页发布确�
   expect(submits).toBe(2);
 
   // Leave the workbench while the independent worker runs.
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   await expect
     .poll(async () => {
       const data = await (

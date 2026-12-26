@@ -1,3 +1,41 @@
+# AI 对话首页与整站登录验收记录
+
+2026-12-26 · [T18 全站回归](docs/ai-home-tasks/T18.md) · [使用与回退说明](README.md)
+
+在 macOS、Node.js 24.20.0 和本机 Chromium 上依次执行以下命令。使用临时 PGlite、模拟飞书和模拟模型，浏览器访问生产构建的测试实例。集成库端口 55439，浏览器服务及数据库端口 3110、55442。
+
+| 命令 | 本版结果 | 本机临时日志 |
+| --- | --- | --- |
+| `npm run typecheck` | 通过 | `/tmp/okr-t18-final-typecheck.log` |
+| `npm test` | 85/85 通过 | `/tmp/okr-t18-final-test.log` |
+| `npm run build` | 通过 | `/tmp/okr-t18-final-build.log` |
+| `npm run test:browser` | 105/105 通过 | `/tmp/okr-t18-final-browser.log` |
+
+[T01 基线](docs/ai-home-tasks/T01.md)为 70 项单元及集成、66 项浏览器测试，均通过。本版已替换旧版允许匿名阅读的断言。[T17](docs/ai-home-tasks/T17.md) 发现的改密后迟到回复问题修复后已复测。分阶段复跑不重复计数。
+
+## 发现与复测
+
+- 首轮全量浏览器 105 项通过，但服务端出现一次接口错误。定向复跑时 14/15 通过，刷新后读取历史详情返回 503。在仅含合成数据的 PGlite 中复现了两个客户端交叉处理不同查询参数，登录查询中的文本被当作 UUID，报 `22P02`。见 `/tmp/okr-t18-first-browser.log`、`/tmp/okr-t18-recheck.log` 和 `/tmp/okr-t18-concurrency-red.log`。
+- 本机调试和隔离测试在使用 PGlite 时设置 `OKR_PGLITE=1`。Web 和 Worker 使用同一设置，带参数的独立查询复用显式事务，常规 PostgreSQL 路径不变。`node --import tsx --test tests/conversations.test.ts` 复测 2/2 通过，含新增登录身份与历史列表并发检查。独立四客户端检查由 7/32 提升至 64/64，另有 208 次 HTTP 读取身份与会话均正确。见 `/tmp/okr-t18-4client-smoke-review.log` 和 `/tmp/okr-t18-read-review.log`。
+- 修复后首次定向复跑另有 1 项测试导航冲突。清除登录时，历史请求触发了自动登录跳转。调整测试顺序，先核实已回到原对话，再离开页面并清除登录。来源与首页用例重跑 15/15 通过，见 `/tmp/okr-t18-check-browser.log` 和 `/tmp/okr-t18-focus.log`。
+
+## 实测范围
+
+- **账号与对话**　管理员分配成员、首次登录改密、提问和追问、来源往返、停止重试、会话与记忆管理均通过。匿名、两名成员与管理员交叉验证，成员不能管理，共享看板不共享私聊。详见 `tests/integration.test.ts` 和 `tests/browser/` 下的 `members`、`auth`、`chat-*`、`conversations`、`memories` 用例。
+- **五种宽度**　1440、1280、950、620、390 像素下检查首页、个人菜单、关系图和日志，确认键盘导航、输入焦点、缩小视口和打印样式。截图保存在 `test-results/{home,menu,map,report}-*.png`，再次运行会覆盖。
+- **团队看板**　搜索和筛选、共享 KR 路径与独立拖动、缩放、报告更新后的位置和焦点、例会编辑及冲突提示通过。断网打开独立 HTML 可读四栏详情及原文、跳转负责人。成员导出未发现测试中的账号、对话、记忆、草稿或管理控件。
+- **后台与任务**　覆盖数据源映射、模型版本选择、文字助手确认、定时及手动任务、系统指令试跑、草稿预览及手动发布。工作台模拟一次模型响应超时，继续生成并从预览页发布指定草稿通过。发布仅影响临时库。
+
+## 升级、恢复与停用对话演练
+
+1. 运行 `node --import tsx --test tests/upgrade.test.ts`。用 `tests/v21.ts` 在空临时目录建 001～004 样例，关闭后复制，在副本增量执行 005～010。旧管理员 ID、密码哈希、登录权限和发布、人工修订关联均保留，当前版本仍为人工修订版，草稿未发布。
+2. 同一用例用旧管理员保存默认模型版本、个人记忆及一组问答，关闭数据库并复制到新目录。重开原升级库与恢复副本，均无迁移重放，报告版本、模型选择、记忆和问答归属及内容一致。结束后删除临时目录。
+3. 构建后运行 `npm run test:browser -- tests/browser/chat-sources.spec.ts -g '停用对话模型后'`。在临时库清空默认模型选择，确认新问题提示未配置，历史回答仍能打开两类来源并返回。未登录访问来源会转到登录页，看板、报告、会话和记忆接口均返回 401。结束后恢复原选择。用独立合成成员连续复跑 2/2 通过，见 `/tmp/okr-t18-offline.log`。
+
+主代理独立复核的日志为 `/tmp/okr-t18-upgrade-review.log` 和 `/tmp/okr-t18-e2e-review.log`。本轮未迁移真实库、接入真实飞书、调用付费模型、发布真实报告或部署。尚未验证目标 PostgreSQL 备份恢复、Docker、Windows、域名和 HTTPS、多 Web 进程、实体手机及物理打印机。
+
+以下为旧版历史记录，其中的访问方式已由整站登录取代。
+
 # V2.1 验收记录
 
 | 验收项 | 结果 |

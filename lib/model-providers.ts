@@ -51,3 +51,14 @@ export function providerForUrl(url: string) {
     )?.id || "custom"
   );
 }
+export function sameModelConnection(
+  saved: { baseUrl: string; provider?: string },
+  baseUrl: string,
+  provider?: string,
+) {
+  return (
+    saved.baseUrl === baseUrl &&
+    (saved.provider || providerForUrl(saved.baseUrl)) ===
+      (provider || providerForUrl(baseUrl))
+  );
+}

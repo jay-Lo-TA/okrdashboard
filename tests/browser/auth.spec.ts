@@ -4,6 +4,8 @@ import { signIn } from "./login";
 test("未登录时业务页引导登录，接口无权读取", async ({ page }) => {
   for (const path of [
     "/",
+    "/dashboard?view=canvas",
+    "/dashboard?view=report",
     "/admin",
     "/preview/id",
     "/api/admin/trials/id/preview/0",
@@ -38,7 +40,7 @@ test("两名成员共享已发布看板，无后台、预览和编辑权限", as
       [other, "member-b"],
     ] as const) {
       await signIn(p.request, baseURL!, name);
-      const dashboard = await p.goto("/");
+      const dashboard = await p.goto("/dashboard?view=canvas");
       expect(await dashboard!.text()).not.toMatch(
         /href="\/admin"|src="\/meeting-focus-editor.js"/,
       );
@@ -57,6 +59,10 @@ test("两名成员共享已发布看板，无后台、预览和编辑权限", as
       ]) {
         const response = await p.goto(path);
         expect(response!.status()).toBe(403);
+        if (path === "/admin")
+          await expect(
+            p.getByRole("link", { name: "返回看板" }),
+          ).toHaveAttribute("href", "/dashboard?view=canvas");
         await expect(
           p.locator(".admin-link, .admin, #report-view"),
         ).toHaveCount(0);
@@ -80,10 +86,13 @@ test("窄屏统一登录拦截站外跳转，退出清除其他标签页，后�
   ).toBeLessThanOrEqual(390);
   await page.getByLabel("账号", { exact: true }).fill("member-a");
   await page.getByLabel("密码", { exact: true }).fill("test-password-123");
+  const home = page.waitForRequest("/");
   await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page).toHaveURL("/");
+  expect((await home).isNavigationRequest()).toBe(true);
+  await page.waitForURL((url) => url.pathname !== "/login");
+  await page.goto("/dashboard?view=canvas");
   const other = await context.newPage();
-  await other.goto("/");
+  await other.goto("/dashboard?view=canvas");
   await page.getByRole("button", { name: /退出/ }).click();
   for (const p of [page, other]) {
     await expect(p).toHaveURL(/\/login/);
@@ -99,7 +108,7 @@ test("登录过期时重新聚焦看板与后台不保留旧内容", async ({
   baseURL,
   context,
 }) => {
-  for (const path of ["/", "/admin"]) {
+  for (const path of ["/dashboard?view=canvas", "/admin"]) {
     await signIn(page.request, baseURL!);
     await page.goto(path);
     await expect(page.locator("#root, .admin").first()).toBeVisible();

@@ -4,10 +4,10 @@ import { snapshot } from "../fixtures";
 
 async function openDetail(page: Page, expand = false) {
   const html = await renderDashboard(snapshot().graph, null);
-  await page.route("/", (route) =>
+  await page.route("/dashboard?view=canvas", (route) =>
     route.fulfill({ contentType: "text/html", body: html }),
   );
-  await page.goto("/");
+  await page.goto("/dashboard?view=canvas");
   if (expand) await page.locator("#expand").click();
   await page.locator(".node[data-id]").first().click();
   await expect(page.locator("#detail")).toBeVisible();
@@ -99,7 +99,7 @@ test("关系图进度保留三位小数，零值、百分比和空值正确且�
   page,
 }) => {
   let html = "";
-  await page.route("/", (route) =>
+  await page.route("/dashboard?view=canvas", (route) =>
     route.fulfill({ contentType: "text/html", body: html }),
   );
   for (const [value, expected, width] of [
@@ -112,7 +112,7 @@ test("关系图进度保留三位小数，零值、百分比和空值正确且�
     const graph = snapshot().graph;
     graph.nodes.k1.progress = value;
     html = await renderDashboard(graph, null);
-    await page.goto("/");
+    await page.goto("/dashboard?view=canvas");
     await page.locator("#expand").click();
     const node = page.locator('.node[data-id="k1"]').first();
     const fill = node.locator(".node-progress .track i");

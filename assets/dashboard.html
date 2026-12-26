@@ -22,10 +22,10 @@ button{cursor:pointer}
 .brand-symbol i:nth-child(2){height:78%;background:white}
 .brand-symbol i:last-child{height:100%;background:#83d6b3}
 .account-actions{display:flex;gap:6px;align-items:center;justify-self:end;white-space:nowrap}
-.admin-link,.sign-out{background:var(--paper);font-size:13px;border:1px solid var(--line);padding:6px 12px;border-radius:8px;text-decoration:none;color:var(--ink)}
+.chat-link,.admin-link,.sign-out{background:var(--paper);font-size:13px;border:1px solid var(--line);padding:6px 12px;border-radius:8px;text-decoration:none;color:var(--ink)}
 .view-switch{display:flex;gap:6px}
 .view-tab{white-space:nowrap;border:0;border-radius:8px;background:transparent;color:var(--muted);padding:8px 18px;transition:background .16s,color .16s}
-.view-tab:hover,.admin-link:hover,.sign-out:hover{color:var(--accent);background:var(--wash)}
+.view-tab:hover,.chat-link:hover,.admin-link:hover,.sign-out:hover{color:var(--accent);background:var(--wash)}
 .view-tab[aria-selected="true"]{background:var(--soft);color:var(--accent);font-weight:650}
 .map-heading{display:flex;gap:6px 20px;align-items:center;justify-content:space-between;margin-bottom:12px}
 .map-heading h1{font-size:24px;letter-spacing:-.6px;line-height:1.4;margin:0;white-space:nowrap}
@@ -33,12 +33,13 @@ button{cursor:pointer}
 @media(max-width:680px){
   .app-hero{grid-template-columns:1fr auto;padding-block:10px;gap:8px}
   .app-brand{font-size:16px}
-  .admin-link,.sign-out{padding:6px 8px;font-size:12px}
+  .chat-link,.admin-link,.sign-out{padding:6px 8px;font-size:12px}
   .view-switch{grid-area:2 / 1 / 3 / -1}
   .view-tab{flex:1;padding:6px 12px}
   .map-heading h1{font-size:18px}
   .map-heading p{font-size:11px}
 }
+@media(max-width:410px){.app-hero:has(.chat-link + .admin-link) .brand-symbol{display:none}}
 @media(max-width:360px){.app-brand{gap:6px;font-size:14px}.brand-symbol{display:none}}
 .app-main{flex:1;min-height:0;display:flex;flex-direction:column}
 .preview-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;border-top:1px solid var(--line);padding:10px clamp(16px,3vw,32px);background:#f0f5f3}
@@ -400,7 +401,7 @@ button{cursor:pointer}
   </div>
 <script id="dataset" type="application/json">__DATASET__</script>
 <script>
-let activeView='canvas';
+let activeView='';
 const D=JSON.parse(document.getElementById('dataset').textContent),N=D.nodes,map=document.getElementById('map'),branches=document.getElementById('branches'),vp=document.getElementById('viewport'),svg=document.getElementById('lines');let collapsed=new Set(Object.values(N).filter(n=>n.children.length).map(n=>n.id));let links=[],scale=1,matches=[],index=-1;const nodePositions=new Map();let selectedKey=null;const el=(tag,cls,txt)=>{let x=document.createElement(tag);x.className=cls||'';if(txt!==undefined)x.textContent=txt;return x};
 const statusFilter=document.getElementById('status-filter');let visibleNodes=null,statusSavedCollapsed=null;
 const parentIds=new Map();
@@ -855,16 +856,21 @@ new ResizeObserver(draw).observe(map);new ResizeObserver(resizeCanvas).observe(v
 document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(canvasFrame);canvasFrame=0}else queueBeamFrame()});
 vp.addEventListener('scroll',queueBeamFrame,{passive:true});
 reducedMotion.addEventListener('change',()=>{cancelAnimationFrame(canvasFrame);canvasFrame=0;queueBeamFrame()});
-render();requestAnimationFrame(()=>{initialView();resizeCanvas();queueBeamFrame()});
+render();
 
 // Each mounted view owns its scroll position; the canvas keeps its original state.
 const canvasView=document.getElementById('canvas-view'),reportView=document.getElementById('report-view');
 const viewTabs=[...document.querySelectorAll('.view-tab')];
-const viewScroll={canvas:{left:0,top:0},report:{left:0,top:0}};
-function switchView(view){
+const viewScroll={},syncView=__SYNC_VIEW__;
+function switchView(view,push=true){
   if(view===activeView)return;
+  if(syncView&&push){
+    const url=new URL(location.href);
+    url.searchParams.set('view',view);
+    history.pushState(history.state,'',url);
+  }
   const previous=activeView==='canvas'?vp:reportView;
-  viewScroll[activeView]={left:previous.scrollLeft,top:previous.scrollTop};
+  if(activeView)viewScroll[activeView]={left:previous.scrollLeft,top:previous.scrollTop};
   activeView=view;
   canvasView.hidden=view!=='canvas';reportView.hidden=view!=='report';
   for(const tab of viewTabs){const selected=tab.dataset.view===view;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1}
@@ -872,11 +878,64 @@ function switchView(view){
   cancelAnimationFrame(canvasFrame);canvasFrame=0;
   beamContext.clearRect(0,0,beamCanvas.width,beamCanvas.height);
   requestAnimationFrame(()=>{
-    const saved=viewScroll[activeView];
-    if(activeView==='canvas'){draw();resizeCanvas();vp.scrollLeft=saved.left;vp.scrollTop=saved.top;queueBeamFrame()}
-    else reportView.scrollTo({left:saved.left,top:saved.top,behavior:'instant'})
+    if(view!==activeView)return;
+    const saved=viewScroll[view];
+    if(view==='canvas'){
+      if(saved){draw();vp.scrollLeft=saved.left;vp.scrollTop=saved.top}
+      else initialView();
+      resizeCanvas();queueBeamFrame();
+    }else if(saved)reportView.scrollTo({left:saved.left,top:saved.top,behavior:'instant'});
+    if(syncView&&!saved)locateSource();
   });
 }
+function restoreView(){
+  const url=new URL(location.href),view=url.searchParams.get('view');
+  if(view!=='report'&&view!=='canvas'){
+    url.searchParams.set('view','canvas');
+    history.replaceState(history.state,'',url);
+  }
+  switchView(url.searchParams.get('view'),false);
+}
+function locateSource(){
+  const params=new URLSearchParams(location.search);
+  const sourceView=params.has('node')?'canvas':params.has('anchor')?'report':'';
+  if(sourceView!==activeView)return;
+  const version=params.get('version'),target=params.get(sourceView==='canvas'?'node':'anchor');
+  function stale(){
+    const note=el('p','report-update-note','看板数据已更新或来源不存在，请返回对话重新查询。');
+    note.setAttribute('role','status');
+    document.querySelector('.app-header').append(note);
+  }
+  if(!version||!target)return stale();
+  const snapshotId=__SNAPSHOT_ID__;
+  if(activeView==='canvas'){
+    if(version!==snapshotId||!Object.hasOwn(N,target)||N[target].type==='a')return stale();
+    const ancestors=new Set(parentIds.get(target));
+    for(const id of ancestors){
+      collapsed.delete(id);
+      for(const parent of parentIds.get(id)||[])ancestors.add(parent);
+    }
+    render();
+    draw();
+    const box=[...branches.querySelectorAll('.node')].find(node=>node.dataset.id===target);
+    if(!box)return stale();
+    focusNode(box);
+    detail(N[target],box);
+    box.focus({preventScroll:true});
+  }else{
+    const item=document.getElementById(target);
+    if(version!==reportView.dataset.reportId||!item||!reportView.contains(item)||
+       !(target==='top'||target==='missing'||item.classList.contains('kr-item')))return stale();
+    item.tabIndex=-1;
+    item.focus({preventScroll:true});
+    item.scrollIntoView({behavior:'instant'});
+    reportView.addEventListener('report:updated',stale,{once:true});
+  }
+}
+if(syncView){
+  window.addEventListener('popstate',restoreView);
+  restoreView();
+}else switchView('canvas');
 for(const tab of viewTabs){
   tab.addEventListener('click',()=>switchView(tab.dataset.view));
   tab.addEventListener('keydown',event=>{

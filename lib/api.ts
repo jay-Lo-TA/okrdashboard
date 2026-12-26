@@ -2,16 +2,30 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { query, configuration, latest, transaction } from "./db";
 import {
+  cancelAccountChat,
+  cancelSession,
+  sendChat,
+  stopChat,
+} from "./chat-api";
+import {
+  getConversation,
+  listConversations,
+  renameSchema,
+} from "./conversations";
+import {
   admin,
+  getSession,
   requireAccount,
   loginRedirect,
   login,
   checkOrigin,
+  checkNewPassword,
   HttpError,
   sessionCookie,
   logout,
+  revokeSessions,
 } from "./auth";
-import { encrypt, digest, redact } from "./security";
+import { encrypt, digest, hashPassword, redact } from "./security";
 import {
   sourceSchema,
   modelSchema,
@@ -21,6 +35,7 @@ import {
 } from "./types";
 import { Feishu, FeishuPermissionError } from "./feishu";
 import { chat } from "./reports";
+import { sameModelConnection } from "./model-providers";
 import { defaultReportSchedule, nextRun } from "./schedule-time";
 import { instructionInput, prepareVersion } from "./instruction-config";
 import { handleTrial } from "./trial-api";
@@ -45,6 +60,14 @@ const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
     status,
     headers: { "Cache-Control": "no-store", ...headers },
   });
+const memoryInput = z.strictObject({
+  content: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .refine((s) => !s.includes("\0")),
+});
 function exposed(r: any) {
   if (!r) return null;
   const { encryptedSecret, encryptedKey, ...data } = r.data;
@@ -191,25 +214,183 @@ export async function handle(req: Request, parts: string[]) {
       if (method === "POST") {
         const body = z
           .object({
-            username: z.string().min(1).max(200),
+            username: z
+              .string()
+              .min(1)
+              .max(200)
+              .refine((s) => !s.includes("\0")),
             password: z.string().max(1000),
+            newPassword: z.string().optional(),
           })
-          .parse(await req.json());
-        const token = await login(req, body.username, body.password, role);
+          .parse(await req.json().catch(() => null));
+        if (role && body.newPassword !== undefined)
+          throw new HttpError(400, "请在统一登录页修改密码");
+        const token = await login(
+          req,
+          body.username,
+          body.password,
+          role,
+          body.newPassword,
+        );
+        if (body.newPassword !== undefined) {
+          const changed = await getSession(token);
+          if (changed) await cancelAccountChat(changed.id);
+        }
+        await cancelSession(req);
         return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(token) });
       }
       const user = role ? await admin(req) : await requireAccount(req);
       if (method === "GET") return json(user);
       if (method === "DELETE") {
         await logout(req);
+        await cancelSession(req);
         return json({ ok: true }, 200, {
           "Set-Cookie": sessionCookie("", true),
         });
       }
     }
+    if ((path === "chat" || path === "chat/stop") && method === "POST") {
+      const user = await requireAccount(req);
+      checkOrigin(req);
+      if (path === "chat") return await sendChat(req, user.id);
+      await stopChat(user.id, await req.json().catch(() => null));
+      return json({ ok: true });
+    }
+    if (parts[0] === "memories") {
+      const user = await requireAccount(req);
+      if (method !== "GET") checkOrigin(req);
+      if (parts.length === 1 && method === "GET") {
+        const [state] = await query(
+          `SELECT memory_enabled AS enabled,
+             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'content',content)
+               ORDER BY updated_at DESC,id) FROM memories WHERE account_id=$1),'[]') AS memories
+           FROM admins WHERE id=$1`,
+          [user.id],
+        );
+        return json(state);
+      }
+      if (parts.length === 1 && method === "PATCH") {
+        const { enabled } = z
+          .strictObject({ enabled: z.boolean() })
+          .parse(await req.json().catch(() => null));
+        await query("UPDATE admins SET memory_enabled=$2 WHERE id=$1", [
+          user.id,
+          enabled,
+        ]);
+        return json({ enabled });
+      }
+      if (parts.length === 1 && method === "POST") {
+        const { content } = memoryInput.parse(
+          await req.json().catch(() => null),
+        );
+        const [memory] = await query(
+          `INSERT INTO memories(id,account_id,content)
+           SELECT $2,id,$3 FROM admins WHERE id=$1 AND memory_enabled FOR UPDATE
+           RETURNING id,content`,
+          [user.id, randomUUID(), content],
+        );
+        if (!memory) throw new HttpError(409, "记忆已关闭，请先开启再添加");
+        return json(memory, 201);
+      }
+      if (parts.length === 2 && (method === "PATCH" || method === "DELETE")) {
+        const id = z.uuid().parse(parts[1]);
+        const [memory] =
+          method === "DELETE"
+            ? await query(
+                "DELETE FROM memories WHERE account_id=$1 AND id=$2 RETURNING id",
+                [user.id, id],
+              )
+            : await query(
+                `UPDATE memories SET content=$3,updated_at=clock_timestamp()
+                 WHERE account_id=$1 AND id=$2 RETURNING id,content`,
+                [
+                  user.id,
+                  id,
+                  memoryInput.parse(await req.json().catch(() => null)).content,
+                ],
+              );
+        if (!memory) throw new HttpError(404, "记忆不存在");
+        return json(method === "DELETE" ? { ok: true } : memory);
+      }
+    }
+    if (parts[0] === "conversations") {
+      const user = await requireAccount(req);
+      if (parts.length === 1 && method === "GET")
+        return json(await listConversations(user.id));
+      if (parts.length === 2) {
+        const id = z.uuid().parse(parts[1]);
+        if (method === "GET") return json(await getConversation(user.id, id));
+        if (method === "PATCH" || method === "DELETE") {
+          checkOrigin(req);
+          const rows =
+            method === "DELETE"
+              ? await query(
+                  "DELETE FROM conversations WHERE account_id=$1 AND id=$2 RETURNING id",
+                  [user.id, id],
+                )
+              : await query(
+                  "UPDATE conversations SET title=$3,updated_at=clock_timestamp() WHERE account_id=$1 AND id=$2 RETURNING id",
+                  [
+                    user.id,
+                    id,
+                    renameSchema.parse(await req.json().catch(() => null))
+                      .title,
+                  ],
+                );
+          if (!rows.length) throw new HttpError(404, "会话不存在");
+          if (method === "DELETE") await cancelAccountChat(user.id, id);
+          return json({ ok: true });
+        }
+      }
+    }
     if (!path.startsWith("admin/")) throw new HttpError(404, "接口不存在");
     const user = await admin(req);
     if (method !== "GET") checkOrigin(req);
+    if (path === "admin/members" && method === "GET")
+      return json(
+        await query(
+          "SELECT id,username,enabled FROM admins WHERE role='member' ORDER BY username",
+        ),
+      );
+    if (path === "admin/members" && method === "POST") {
+      const input = z
+        .strictObject({
+          username: z
+            .string()
+            .max(200)
+            .regex(/^[\p{L}\p{N}._@+-]+$/u),
+          password: z.string(),
+        })
+        .safeParse(await req.json().catch(() => null));
+      if (!input.success)
+        throw new HttpError(
+          400,
+          "请填写成员账号和初始密码，账号限字母、数字、中文或 . _ @ + -",
+        );
+      const { username, password } = input.data;
+      checkNewPassword(password);
+      const [member] = await query(
+        `INSERT INTO admins(id,username,password_hash,role,must_change_password)
+         VALUES($1,$2,$3,'member',true) ON CONFLICT(username) DO NOTHING
+         RETURNING id,username,enabled`,
+        [randomUUID(), username, hashPassword(password)],
+      );
+      if (!member) throw new HttpError(409, "账号已存在");
+      return json(member, 201);
+    }
+    if (/^admin\/members\/[^/]+\/disable$/.test(path) && method === "POST") {
+      const id = z.uuid().parse(parts[2]);
+      await transaction(async (c) => {
+        const result = await c.query(
+          "UPDATE admins SET enabled=false WHERE id=$1 AND role='member'",
+          [id],
+        );
+        if (!result.rowCount) throw new HttpError(404, "成员不存在");
+        await revokeSessions(id, c);
+      });
+      await cancelAccountChat(id);
+      return json({ ok: true });
+    }
     if (parts[1] === "trials") return await handleTrial(req, parts, user.id);
     if (path === "admin/data-source" && method === "GET") {
       const current = exposed(await latest("source"));
@@ -270,18 +451,48 @@ export async function handle(req: Request, parts: string[]) {
       return json(
         (
           await query(
-            "SELECT * FROM configurations WHERE kind='model' ORDER BY created_at DESC",
+            `SELECT c.*,coalesce(c.id=a.chat_model_id,false) AS "defaultChat"
+             FROM configurations c CROSS JOIN app_state a
+             WHERE c.kind='model' AND a.id=1 ORDER BY c.created_at DESC`,
           )
         ).map(exposed),
       );
     if (path === "admin/models" && method === "POST") {
-      const body = await req.json(),
-        parsed = modelSchema.parse(body),
-        encryptedKey = await secretFor(body, "model", "apiKey", "encryptedKey");
-      const { apiKey, ...data } = parsed;
+      const body = await req.json();
+      const { apiKey, ...data } = modelSchema.parse(body);
       if (!["https:", "http:"].includes(new URL(data.baseUrl).protocol))
         throw new HttpError(400, "API 地址必须使用 HTTP 或 HTTPS");
+      let encryptedKey: string;
+      if (apiKey?.trim()) encryptedKey = encrypt(apiKey.trim());
+      else {
+        const [previous] = body.id
+          ? await query(
+              "SELECT data FROM configurations WHERE id=$1 AND kind='model'",
+              [z.uuid().parse(body.id)],
+            )
+          : [];
+        if (
+          !previous?.data.encryptedKey ||
+          !sameModelConnection(previous.data, data.baseUrl, data.provider)
+        )
+          throw new HttpError(
+            400,
+            "新建连接或更换服务商、API 地址时必须填写 API key",
+          );
+        encryptedKey = previous.data.encryptedKey;
+      }
       return json(exposed(await save("model", { ...data, encryptedKey })));
+    }
+    if (path === "admin/models/default-chat" && method === "POST") {
+      const { id } = z.object({ id: z.uuid() }).parse(await req.json());
+      const [selected] = await query(
+        `UPDATE app_state SET chat_model_id=$1 WHERE id=1 AND EXISTS
+         (SELECT 1 FROM configurations WHERE id=$1 AND kind='model')
+         RETURNING chat_model_id AS id`,
+        [id],
+      );
+      if (!selected) throw new HttpError(400, "请选择已保存的模型版本");
+      return json(selected);
     }
     if (path === "admin/models/test" && method === "POST") {
       const body = z.object({ id: z.uuid() }).parse(await req.json()),

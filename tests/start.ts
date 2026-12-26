@@ -54,6 +54,7 @@ const server = new PGLiteSocketServer({
 await server.start();
 const env = {
   ...process.env,
+  OKR_PGLITE: "1",
   DATABASE_URL: `postgres://postgres:postgres@127.0.0.1:${databasePort}/postgres`,
   APP_ORIGIN: `http://localhost:${port}`,
 };

@@ -17,6 +17,7 @@ function tokenUsage(value: Record<string, unknown> | undefined) {
 }
 
 export class ModelResponseError extends Error {}
+export class ModelTimeoutError extends ModelResponseError {}
 export function usesDeepSeek(model: Model) {
   return new URL(model.baseUrl).origin === "https://api.deepseek.com";
 }
@@ -29,6 +30,7 @@ export async function chat(
     timeoutMs?: number;
     signal?: AbortSignal;
     trace?: TrialCall;
+    onText?: (text: string) => void;
     onProgress?: (chars: number, thinking: boolean) => Promise<void>;
   } = {},
 ) {
@@ -64,7 +66,7 @@ export async function chat(
     const body = JSON.stringify({
       model: model.model,
       messages,
-      stream: deepseek,
+      stream: deepseek || !!options.onText,
       ...(deepseek
         ? {
             thinking: { type: model.thinking || "disabled" },
@@ -104,6 +106,7 @@ export async function chat(
       if (data.choices?.[0]?.finish_reason === "length")
         throw new ModelResponseError("模型输出被长度限制截断，请缩小报告范围");
       if (!content.trim()) throw new ModelResponseError("模型未返回文本内容");
+      options.onText?.(content);
       return content;
     }
     if (!response.body) throw new ModelResponseError("模型未返回响应流");
@@ -126,12 +129,13 @@ export async function chat(
       if (data.error)
         throw new ModelResponseError("模型服务返回流式错误，请稍后重试");
       const choice = data.choices?.[0];
-      if (typeof choice?.delta?.content === "string")
-        content += choice.delta.content;
+      const text = choice?.delta?.content;
+      if (typeof text === "string") content += text;
       if (choice?.finish_reason === "length")
         throw new ModelResponseError("模型输出被长度限制截断，请缩小报告范围");
       if (choice?.finish_reason === "content_filter")
         throw new ModelResponseError("模型响应被内容过滤，未生成报告");
+      if (typeof text === "string" && text) options.onText?.(text);
       return !!choice?.delta?.reasoning_content;
     }
     while (!complete) {
@@ -167,7 +171,7 @@ export async function chat(
       (error instanceof Error &&
         ["TimeoutError", "AbortError"].includes(error.name))
     )
-      throw new ModelResponseError(
+      throw new ModelTimeoutError(
         `模型响应超时：${timeout || "响应等待超时"}。已完成批次会保留，可继续生成`,
       );
     if (error instanceof SyntaxError)
