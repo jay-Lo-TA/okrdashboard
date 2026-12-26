@@ -71,6 +71,8 @@
   font-weight: 650;
   letter-spacing: -.55px;
 }
+.chat-home .chat-brand a { gap: 10px; padding: 0; }
+.chat-home .chat-brand a:hover { text-decoration: underline; }
 .chat-brand span {
   display: flex;
   align-items: end;

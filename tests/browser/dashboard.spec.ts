@@ -1,5 +1,47 @@
 import { test, expect } from "@playwright/test";
 import { signIn } from "./login";
+
+test("品牌图标和标题都可以返回对话主页", async ({ page, baseURL }) => {
+  const brand = page.getByRole("link", { name: "OKR Dashboard", exact: true });
+  const icon = brand.locator('[aria-hidden="true"]');
+  const question = page.getByRole("textbox", { name: "提问" });
+
+  await page.goto("/login?next=%2Fadmin");
+  await icon.click();
+  await expect(page).toHaveURL("/login?next=%2F");
+
+  await signIn(page.request, baseURL!);
+  for (const path of [
+    "/admin",
+    "/dashboard?view=canvas",
+    "/dashboard?view=report",
+  ]) {
+    await page.goto(path);
+    await icon.click();
+    await expect(page).toHaveURL("/");
+    await expect(question).toBeVisible();
+  }
+
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "报告管理", exact: true }).click();
+  await page.getByRole("link", { name: "预览报告" }).click();
+  await expect(page).toHaveURL(/\/preview\//);
+  await brand.press("Enter");
+  await expect(page).toHaveURL("/");
+  await expect(question).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "打开侧栏" }).click();
+  const home = page.waitForRequest(
+    (request) =>
+      request.isNavigationRequest() && request.url() === baseURL + "/",
+  );
+  await icon.click();
+  await home;
+  await expect(question).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "对话侧栏" })).toBeHidden();
+});
+
 test("成员登录返回日志，两个视图可直达刷新，无效视图回到关系图", async ({
   page,
 }) => {

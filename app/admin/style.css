@@ -96,6 +96,7 @@ p,
 .admin > header,
 .admin-account,
 .admin-brand,
+.admin-brand > a,
 .admin-layout nav button {
   display: flex;
   align-items: center;
@@ -111,6 +112,12 @@ p,
 .admin-brand b {
   font-size: 18px;
   letter-spacing: -0.6px;
+}
+.admin-brand > a {
+  text-decoration: none;
+}
+.admin-brand > a:hover {
+  text-decoration: underline;
 }
 .admin-brand h1 {
   font-size: 14px;
@@ -390,6 +397,7 @@ pre {
     padding: 4px 6px;
   }
   .admin-brand,
+  .admin-brand > a,
   .admin-account {
     gap: 6px;
   }

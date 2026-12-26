@@ -120,6 +120,7 @@ export function ChatHome({
   const [mobile, setMobile] = useState(false);
   const home = useRef<HTMLDivElement>(null);
   const drawer = useRef<HTMLDialogElement>(null);
+  const drawerClose = useRef<HTMLButtonElement>(null);
   const question = useRef<HTMLTextAreaElement>(null);
   const admin = account.role === "admin";
   useEffect(() => {
@@ -445,14 +446,17 @@ export function ChatHome({
   const sidebar = (
     <div className="chat-sidebar">
       <div className="chat-brand">
-        <span aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-        OKR Dashboard
+        <a href="/">
+          <span aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          OKR Dashboard
+        </a>
         <button
           className="drawer-only"
+          ref={drawerClose}
           aria-label="关闭侧栏"
           onClick={() => drawer.current?.close()}
         >
@@ -556,7 +560,10 @@ export function ChatHome({
             className="drawer-only"
             aria-label="打开侧栏"
             aria-haspopup="dialog"
-            onClick={() => drawer.current?.showModal()}
+            onClick={() => {
+              drawer.current?.showModal();
+              drawerClose.current?.focus();
+            }}
           >
             <Icon name="panel" />
           </button>

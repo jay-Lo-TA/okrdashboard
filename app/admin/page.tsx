@@ -415,12 +415,14 @@ export default function Admin() {
     <div className="admin">
       <header>
         <div className="admin-brand">
-          <span className="brand-symbol" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          <b>OKR Dashboard</b>
+          <a href="/">
+            <span className="brand-symbol" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <b>OKR Dashboard</b>
+          </a>
           <h1>管理后台</h1>
         </div>
         <div className="admin-account">

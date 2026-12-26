@@ -47,14 +47,14 @@ export default function Login() {
   return (
     <main className="sign-in">
       <form onSubmit={submit} method="post">
-        <div className="wordmark">
+        <a className="wordmark" href="/">
           <span aria-hidden="true">
             <i />
             <i />
             <i />
           </span>
           OKR Dashboard
-        </div>
+        </a>
         <h1>{changing ? "修改密码" : "登录"}</h1>
         <p>
           {mode === "first"
