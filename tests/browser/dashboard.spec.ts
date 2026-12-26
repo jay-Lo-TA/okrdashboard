@@ -1,0 +1,133 @@
+import { test, expect } from "@playwright/test";
+import { signIn } from "./login";
+test("管理员看板品牌导航支持键盘切换并保留搜索条件", async ({
+  page,
+  baseURL,
+}) => {
+  await signIn(page.request, baseURL!);
+  await page.goto("/");
+  await expect(page.locator(".app-brand")).toHaveText("OKR Dashboard");
+  await expect(
+    page.getByRole("link", { name: "管理后台", exact: true }),
+  ).toHaveAttribute("href", "/admin");
+  await expect(page.locator("[data-publish-report]")).toHaveCount(0);
+  const graph = page.getByRole("tab", { name: "关系图" });
+  const report = page.getByRole("tab", { name: "进度日志" });
+  await page.locator("#search").fill("NEXUS");
+  await graph.press("ArrowRight");
+  await expect(report).toBeFocused();
+  await expect(report).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#report-view")).toBeVisible();
+  await report.press("ArrowLeft");
+  await expect(graph).toBeFocused();
+  await expect(graph).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#search")).toHaveValue("NEXUS");
+});
+test("关系图搜索、筛选、缩放、详情和页签状态", async ({ page, baseURL }) => {
+  await signIn(page.request, baseURL!, "member-a");
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto("/");
+  await expect(page.locator("#root")).toBeVisible();
+  await page.locator("#expand").click();
+  await expect(page.locator(".node[data-id]").first()).toBeVisible();
+  await page.locator("#search").fill("NEXUS");
+  await expect(page.locator("#found")).toContainText("处匹配");
+  await page.locator("#next").click();
+  await page.locator("#search").fill("");
+  await page.locator("#status-filter").selectOption("进行中");
+  await expect(page.locator("#filter-count")).toContainText("个节点");
+  await page.locator("#plus").click();
+  await expect(page.locator("#zoom")).toHaveText("110%");
+  await page.locator("#report-tab").click();
+  await expect(page.locator("#report-view h1")).toHaveText("进度日志汇总");
+  await page.locator("#canvas-tab").click();
+  await expect(page.locator("#zoom")).toHaveText("110%");
+  await page.locator("#status-filter").selectOption("");
+  await page
+    .locator(".node[data-id]")
+    .first()
+    .evaluate((el: HTMLElement) => el.click());
+  await expect(page.locator("#detail")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#detail")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+test("后台登录默认进入工作台，设置导航及报告预览可用", async ({ page }) => {
+  await page.goto("/admin");
+  await page.getByLabel("账号", { exact: true }).fill("admin");
+  await page.getByLabel("密码", { exact: true }).fill("test-password-123");
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "任务工作台" })).toBeVisible();
+  for (const name of [
+    "数据源",
+    "同步记录",
+    "AI 模型",
+    "系统指令",
+    "报告管理",
+  ]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(
+      page.getByRole("heading", {
+        name: name === "数据源" ? "飞书数据源" : name,
+        exact: true,
+      }),
+    ).toBeVisible();
+  }
+  await page.getByRole("link", { name: "预览报告" }).click();
+  await expect(page.locator("#report-view h1")).toHaveText("进度日志汇总");
+  await expect(page.getByRole("button", { name: "当前已发布" })).toBeDisabled();
+  await page.getByRole("link", { name: "返回工作台" }).click();
+  await page.getByRole("button", { name: "退出 admin" }).click();
+  await expect(
+    page.getByRole("button", { name: "登录", exact: true }),
+  ).toBeVisible();
+});
+for (const width of [1440, 1280, 950, 620, 390])
+  test(`响应布局及打印 ${width}`, async ({ page, baseURL }) => {
+    await signIn(page.request, baseURL!);
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/");
+    // The graph viewport itself scrolls horizontally by design.
+    const checkWidth = async (selectors: string) => {
+      const overflow = await page.locator(selectors).evaluateAll((elements) =>
+        elements
+          .filter((el) => {
+            const { left, right } = el.getBoundingClientRect();
+            return (
+              left < 0 ||
+              right > window.innerWidth ||
+              el.scrollWidth > el.clientWidth
+            );
+          })
+          .map((el) => el.id || el.className || el.tagName),
+      );
+      expect(overflow).toEqual([]);
+    };
+    await page.locator("#search").fill("NEXUS");
+    await expect(page.locator(".current-match")).toBeInViewport();
+    await checkWidth(
+      "html, #canvas-view, .app-hero, .tools, .tool-group, .map-controls, .canvas-footer",
+    );
+    const source = page.locator(".canvas-footer a");
+    await expect(source).toHaveText("原始表格");
+    expect(await source.evaluate((el) => el.getClientRects().length)).toBe(1);
+    await page.screenshot({ path: `test-results/map-${width}.png` });
+    await page.locator("#report-tab").click();
+    await checkWidth(
+      "html, #report-view, .topbar-inner, .nav, .wrap, .stats, .layout, .kr-body, .table-wrap",
+    );
+    await page.screenshot({
+      path: `test-results/report-${width}.png`,
+      fullPage: true,
+    });
+    await page.emulateMedia({ media: "print" });
+    await expect(page.locator("#report-view")).toBeVisible();
+    await expect(page.locator("#canvas-view")).toBeHidden();
+    await expect(page.locator(".topbar")).toBeHidden();
+    await expect(page.locator(".mini-table")).toBeVisible();
+    await expect(page.locator(".meeting-column ul:visible")).toHaveCount(4);
+    await expect(page.locator(".progress-log-text").last()).toBeVisible();
+    await expect(page.locator(".method").last()).toBeVisible();
+    await expect(page.locator("#report-view")).toHaveCSS("overflow", "visible");
+  });

@@ -1,0 +1,1847 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>技术中心 · OKR 关系图与进度日志</title>
+  <style>
+
+:root{color-scheme:light;--ink:#17191d;--muted:#69707b;--line:#dfe2e6;--paper:#fff;--wash:#f3f4f6}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--wash);color:var(--ink);font:14px/1.7 "Microsoft YaHei","微软雅黑","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #596e77;outline-offset:3px}
+.app-header{flex-shrink:0;position:relative;z-index:3;border-bottom:1px solid rgba(209,214,221,.85);background:rgba(255,255,255,.86);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}
+.app-hero{position:relative;isolation:isolate;overflow:hidden;padding:22px 30px 20px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+.hero-copy{position:relative;z-index:1;min-width:0}
+.hero-copy h1{margin:0;font-size:30px;font-weight:650;line-height:1.3;letter-spacing:-.8px}
+.hero-copy p{margin:8px 0 0;font-size:12px;color:var(--muted)}
+.view-switch{position:relative;z-index:1;display:flex;flex-shrink:0;padding:4px;gap:3px;border:1px solid var(--line);border-radius:11px;background:rgba(243,244,246,.84)}
+.view-tab{white-space:nowrap;border:0;border-radius:8px;background:transparent;color:#5c636d;padding:8px 16px;font-size:12px;line-height:1.5;transition:background .16s,color .16s}
+.view-tab[aria-selected="true"]{background:var(--paper);color:var(--ink);font-weight:650;box-shadow:0 1px 5px rgba(18,25,36,.06)}
+.view-tab:hover{color:var(--ink)}
+.app-main{flex:1;min-height:0;display:flex}
+#canvas-view{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.workspace-tools{flex-shrink:0;background:rgba(255,255,255,.72);border-bottom:1px solid var(--line);padding:12px 30px}
+.tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px 18px}
+.tool-group{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.tool-group:not(:last-child){padding-right:18px;border-right:1px solid var(--line)}
+.tools button,.tools input,.tools select{border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.95);padding:7px 10px;line-height:1.5;font-size:12px}
+.tools button{white-space:nowrap}
+.tools button:hover{background:#eceef1;border-color:#c9ced6}
+.tools button:active{background:#e2e5e9}
+.tools input{width:238px;min-width:0}
+.tools input::placeholder{color:#69707b}
+.tools select{max-width:175px}
+#status-filter{max-width:130px}
+#zoom{min-width:42px;text-align:center;font-size:12px;font-variant-numeric:tabular-nums;color:#535a64}
+#minus,#plus,#pan-left,#pan-right{min-width:32px}
+#found,#filter-count{font-size:11px;color:var(--muted)}
+#found:empty,#filter-count:empty{display:none}
+#viewport{flex:1;min-height:0;min-width:0;overflow:auto;position:relative;padding:0;cursor:grab;touch-action:none;overscroll-behavior:contain;scrollbar-width:auto;background:var(--wash)}
+#viewport:focus-visible{outline:2px solid #9daeb7;outline-offset:-3px}
+#viewport.dragging{cursor:grabbing;user-select:none}
+#stage{position:relative;margin:48px;flex-shrink:0}
+#map{position:absolute;left:0;top:0;width:max-content;display:inline-flex;align-items:center;gap:80px;transform-origin:0 0}
+#branches{display:flex;flex-direction:column;gap:44px;flex-shrink:0}
+#canvas-view .tree{display:flex;align-items:center;gap:64px;flex-shrink:0}
+#canvas-view .children{display:flex;flex-direction:column;gap:18px;flex-shrink:0}
+#canvas-view .node{width:320px;flex-shrink:0;background:rgba(255,255,255,.96);border:1px solid var(--line);border-left:4px solid #9daeb7;border-radius:13px;padding:16px 18px;cursor:grab;position:relative;z-index:1;box-shadow:0 3px 12px rgba(18,25,36,.025)}
+#canvas-view .node.k{width:380px;border-left-color:#b4c3b0;padding:12px 16px}
+#canvas-view .node.a{border-left-color:#c3a974}
+#canvas-view .node:hover{border-color:#9daeb7}
+#canvas-view .dragging .node{cursor:grabbing}
+#canvas-view .node:focus-visible{outline:3px solid #9daeb7;outline-offset:2px}
+#canvas-view .root{width:240px;background:#2f3437;color:#fff;border-color:#2f3437}
+#canvas-view .root:hover{border-color:#2f3437}
+#canvas-view .eyebrow{font-size:11px;letter-spacing:.7px;color:var(--muted);margin-bottom:7px}
+#canvas-view .root .eyebrow{color:#c4cacc}
+#canvas-view .title{font-weight:650;line-height:1.65;white-space:pre-wrap}
+#canvas-view .meta{font-size:12px;color:var(--muted);margin-top:9px}
+#canvas-view .root .meta{color:#c4cacc}
+#canvas-view .tags{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
+#canvas-view .tag{font-size:11px;background:#e1f3fe;color:#1f6c9f;border-radius:4px;padding:1px 6px}
+#canvas-view .tag.kr{background:#edf3ec;color:#346538}
+#canvas-view .tag.alert{background:#fbf3db;color:#956400}
+#canvas-view .toggle{position:absolute;right:-13px;top:calc(50% - 13px);width:26px;height:26px;border:1px solid var(--line);border-radius:50%;padding:0;background:#fff;line-height:24px;color:#555;touch-action:manipulation}
+#canvas-view .toggle:hover{background:#eceef1}
+#canvas-view .match{outline:3px solid #d8b66a}
+#canvas-view .selected{outline:2px solid #596e77}
+#lines{position:absolute;left:0;top:0;pointer-events:none;z-index:0;overflow:visible}
+#canvas-view .connection.active .connection-base{stroke:#189fdb;stroke-width:1.35}
+/* Layer order: connections 0, nodes 1, beams 2, header 3, detail 4. */
+#beam-canvas{position:fixed;pointer-events:none;z-index:2}
+#detail{position:fixed;right:24px;bottom:64px;width:360px;max-width:calc(100vw - 32px);max-height:65dvh;overflow:auto;background:rgba(255,255,255,.97);border:1px solid var(--line);padding:20px;z-index:4;display:none;border-radius:13px;box-shadow:0 8px 32px rgba(18,25,36,.08)}
+#detail h2{font-size:17px;line-height:1.6;margin:8px 0 14px}
+#detail p{margin:8px 0;overflow-wrap:anywhere;white-space:pre-wrap;font-size:12px}
+#detail h3{margin:16px 0 6px;font-size:12px;color:var(--muted);font-weight:500}
+#detail .detail-section{border-top:1px solid var(--line);margin-top:14px}
+#canvas-view .measure-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:var(--muted);margin-top:9px}
+#close{float:right;border:1px solid var(--line);border-radius:6px;padding:3px 9px;background:var(--paper)}
+.canvas-footer{flex-shrink:0;padding:10px 30px;border-top:1px solid var(--line);background:rgba(255,255,255,.82);color:var(--muted);font-size:11px;line-height:1.7}
+.canvas-footer p{margin:0}
+.canvas-footer .interaction-hint{color:#535a64;margin-bottom:3px}
+.canvas-footer a{color:#496979;text-underline-offset:3px}
+#report-view{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;scroll-padding-top:74px}
+@media(max-width:950px){.app-hero{padding:18px 22px;gap:16px}.hero-copy h1{font-size:27px}.workspace-tools{padding:11px 22px}.tool-group:not(:last-child){padding-right:0;border-right:0}.tools{gap:9px 14px}.canvas-footer{padding:8px 22px}}
+@media(max-width:620px){.app-hero{padding:16px;align-items:flex-start;flex-direction:column;gap:12px}.hero-copy h1{font-size:25px}.hero-copy p{font-size:11px;line-height:1.8}.view-switch{width:100%}.view-tab{flex:1;padding:7px 12px}.workspace-tools{padding:10px 16px}.tools{gap:8px}.tool-group{gap:5px}.tool-search{width:100%}.tools input{flex:1;width:170px;min-width:130px}.tools button,.tools select{font-size:11px;padding:7px 8px}.tools #jump{max-width:155px}.canvas-footer{padding:7px 16px;font-size:10px}.canvas-footer .source-note{display:none}#detail{right:16px;bottom:58px;width:calc(100vw - 32px)}}
+@media(prefers-reduced-motion:reduce){.view-tab{transition:none}#report-view{scroll-behavior:auto}}
+@media(prefers-reduced-transparency:reduce){.app-header{background:var(--paper);backdrop-filter:none;-webkit-backdrop-filter:none}}
+
+/* Reference report styles are isolated from the canvas. */
+#report-view *{box-sizing:border-box}
+#report-view{scroll-behavior:smooth;scroll-padding-top:82px}
+#report-view{margin:0;background:var(--wash);color:var(--ink);font:14px/1.7 "Microsoft YaHei","微软雅黑","PingFang SC",sans-serif;-webkit-font-smoothing:antialiased}
+#report-view a{color:inherit;text-decoration:none}
+#report-view a:hover{text-decoration:underline}
+#report-view p,#report-view h1,#report-view h2,#report-view h3,#report-view dl{margin:0}
+#report-view h1{font-size:34px;line-height:1.3;letter-spacing:-1px}
+#report-view h2{font-size:23px;line-height:1.4;letter-spacing:-.5px}
+#report-view h3{font-size:15px;line-height:1.65;font-weight:650}
+#report-view strong,#report-view b{font-weight:650}
+#report-view .muted,#report-view .micro{color:var(--muted)}
+#report-view .micro{font-size:11px;overflow-wrap:anywhere}
+#report-view .strong{font-weight:750}
+#report-view .topbar{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.82);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);border-bottom:1px solid rgba(209,214,221,.75)}
+#report-view .topbar-inner{max-width:1220px;margin:auto;padding:14px 30px;display:flex;align-items:center;justify-content:space-between;gap:20px}
+#report-view .brand{font-size:13px;font-weight:650;letter-spacing:1px}
+#report-view .nav{display:flex;gap:26px;font-size:12px;color:#555b65}
+#report-view .wrap{max-width:1220px;margin:auto;padding:36px 30px 64px}
+#report-view .hero{display:flex;justify-content:space-between;align-items:flex-end;gap:20px}
+#report-view .eyebrow{font-size:11px;color:var(--muted);letter-spacing:1.6px;margin-bottom:10px}
+#report-view .subtitle{margin-top:12px;color:#535a64;font-size:13px}
+#report-view .status{display:inline-block;border:1px solid #cdd2da;border-radius:99px;padding:2px 11px;font-size:11px;background:rgba(255,255,255,.7);margin-left:10px;vertical-align:middle}
+#report-view .stamp{text-align:right;color:var(--muted);font-size:11px}
+#report-view .stats{display:grid;grid-template-columns:repeat(4,1fr);background:rgba(255,255,255,.84);backdrop-filter:blur(20px);border:1px solid rgba(219,222,228,.95);border-radius:16px;margin:26px 0 24px;overflow:hidden;box-shadow:0 5px 16px rgba(18,25,36,.025)}
+#report-view .stat{padding:18px 24px;border-right:1px solid var(--line)}
+#report-view .stat:last-child{border:0}
+#report-view .stat .value{font-size:36px;font-weight:650;letter-spacing:-1px;line-height:1.35}
+#report-view .stat .label{font-size:12px;color:#5c636d}
+#report-view .stat .caption{font-size:11px;color:var(--muted);margin-top:3px}
+#report-view .stat.important{background:#e9ebef}
+#report-view .layout{display:grid;grid-template-columns:194px minmax(0,1fr);gap:24px;align-items:start}
+#report-view .sidebar{position:sticky;top:80px}
+#report-view .sidebar-title{font-size:12px;color:var(--muted);margin-bottom:8px}
+#report-view .mini-table{width:100%;font-size:11px;line-height:1.7}
+#report-view .mini-table th,#report-view .mini-table td{padding:8px 3px;border-bottom:1px solid #dde0e5;text-align:right}
+#report-view .mini-table th:first-child,#report-view .mini-table td:first-child{text-align:left}
+#report-view .mini-table th{font-weight:500;color:var(--muted);white-space:nowrap}
+#report-view .aside-note{margin-top:18px;font-size:11px;color:var(--muted);line-height:1.8}
+#report-view .source-link{display:block;margin-top:10px;text-decoration:underline;text-underline-offset:3px}
+#report-view .section{margin-bottom:28px}
+#report-view .section-heading{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:0 0 12px}
+#report-view .section-note{font-size:11px;color:var(--muted)}
+#report-view .section-intro{color:var(--muted);font-size:12px;margin-bottom:12px}
+#report-view .panel{background:rgba(255,255,255,.9);border:1px solid var(--line);border-radius:13px;overflow:hidden}
+#report-view .focus-row{display:grid;grid-template-columns:108px minmax(0,1fr);gap:14px;padding:13px 18px;border-bottom:1px solid #ebedf0;font-size:12px;line-height:1.8}
+#report-view .focus-row:last-child{border:0}
+#report-view .focus-row strong{font-size:12px}
+#report-view .report-table{width:100%;border-collapse:collapse;line-height:1.8;font-size:12px}
+#report-view .report-table th{font-weight:500;color:#626975;background:#f7f8fa;text-align:left;padding:11px 15px;font-size:11px}
+#report-view .report-table td{padding:11px 15px;border-top:1px solid #eaecf0;vertical-align:top;overflow-wrap:anywhere}
+#report-view .report-table .num{color:#9298a2;width:48px;padding:11px 10px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#report-view #missing .report-table th:first-child{width:48px;padding:11px 10px;white-space:nowrap}
+#report-view .report-table .owner{width:76px;white-space:nowrap;font-weight:650}
+#report-view .percent-cell{white-space:nowrap;width:98px}
+#report-view .kr-item{border:1px solid var(--line);background:rgba(255,255,255,.93);border-radius:13px;margin-bottom:12px;overflow:hidden}
+#report-view .kr-head{display:grid;grid-template-columns:27px minmax(0,1fr);gap:8px;padding:15px 18px 12px;border-bottom:1px solid #eceef1}
+#report-view .index{font-size:12px;color:#969da8;padding-top:3px;font-variant-numeric:tabular-nums}
+#report-view .meta{font-size:11px;color:var(--muted);margin-top:5px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#report-view .meta>span:not(.flag){color:#bbc0c7}
+#report-view .flag{font-size:10px;padding:1px 7px;border-radius:4px;background:#e2e5eb;color:#2f3540;font-weight:650}
+#report-view .flag.subdued{background:#f0f1f3;color:#606772;font-weight:500}
+#report-view .kr-body{display:grid;grid-template-columns:1fr 1.04fr;padding:14px 18px;gap:24px;font-size:12px;line-height:1.85}
+#report-view .progress .label{font-size:10px;letter-spacing:1px;color:var(--muted);margin:10px 0 3px}
+#report-view .percent{display:flex;gap:18px;flex-wrap:wrap;font-size:11px;color:#717885}
+#report-view .percent b{font-size:14px;color:var(--ink);margin-left:3px}
+#report-view .percent small{font-size:9px}
+#report-view .signals{margin:0;border-left:1px solid #e8ebef;padding-left:17px}
+#report-view .signal{display:grid;grid-template-columns:48px minmax(0,1fr);gap:8px;margin-bottom:5px}
+#report-view .signal:last-child{margin:0}
+#report-view .signal dt{color:var(--muted);font-size:11px;white-space:nowrap}
+#report-view .signal dd{margin:0;overflow-wrap:anywhere}
+#report-view .evidence{border-top:1px solid #eceef1;padding:8px 18px;font-size:11px;color:var(--muted)}
+#report-view summary{cursor:pointer}
+#report-view summary:hover{color:var(--ink)}
+#report-view .evidence-entry{margin:12px 0}
+#report-view .evidence pre{white-space:pre-wrap;word-break:break-word;font:12px/1.85 "Microsoft YaHei","微软雅黑","PingFang SC",sans-serif;background:#f6f7f9;color:#49515c;padding:12px 14px;border-radius:7px;margin:6px 0}
+#report-view .method{padding:17px 20px;font-size:12px;color:#4e5662}
+#report-view .method li{padding-bottom:8px}
+#report-view .method li:last-child{padding:0}
+#report-view .method ol,#report-view .method ul{padding-left:19px;margin:0}
+#report-view .footer{border-top:1px solid var(--line);padding-top:18px;margin-top:26px;color:var(--muted);font-size:11px;display:flex;justify-content:space-between;gap:16px}
+#report-view .table-wrap{overflow:auto}
+@media(max-width:950px){#report-view .layout{grid-template-columns:1fr}
+#report-view .sidebar{position:static}
+#report-view .mini-table{max-width:540px}
+#report-view .sidebar{display:none}
+#report-view .wrap{padding:26px 22px 44px}
+#report-view .topbar-inner{padding:13px 22px}
+#report-view .stamp{max-width:165px}
+#report-view .kr-body{gap:18px}
+#report-view .stat{padding:16px 20px}}
+@media(max-width:620px){#report-view .topbar-inner{padding:12px 16px}
+#report-view .brand{font-size:11px}
+#report-view .nav{gap:14px;font-size:11px}
+#report-view .wrap{padding:24px 16px 40px}
+#report-view .hero{display:block}
+#report-view .stamp{text-align:left;max-width:none;margin-top:12px}
+#report-view h1{font-size:29px}
+#report-view .stats{grid-template-columns:repeat(2,1fr);margin-top:20px}
+#report-view .stat{padding:14px 18px}
+#report-view .stat:nth-child(2){border-right:0}
+#report-view .stat:nth-child(-n+2){border-bottom:1px solid var(--line)}
+#report-view .stat .value{font-size:30px}
+#report-view .section-heading{align-items:flex-start}
+#report-view h2{font-size:21px}
+#report-view .focus-row{grid-template-columns:1fr;gap:2px;padding:12px 15px}
+#report-view .kr-head{padding:13px 14px 11px;grid-template-columns:22px 1fr;gap:6px}
+#report-view .kr-body{grid-template-columns:1fr;padding:12px 14px;gap:12px}
+#report-view .signals{border-left:0;border-top:1px solid #eceef1;padding:12px 0 0}
+#report-view .report-table th,#report-view .report-table td{padding:10px 9px}
+#report-view .report-table .owner{width:58px}
+#report-view .report-table .num{width:36px;padding:10px 7px}
+#report-view #missing .report-table th:first-child{width:36px;padding:10px 7px}
+#report-view .evidence{padding:8px 14px}
+#report-view .footer{display:block}
+#report-view .footer p+p{margin-top:6px}
+#report-view .section-note{max-width:135px;text-align:right}}
+@media print{#report-view{background:#fff;font-size:11px}
+#report-view .topbar,#report-view .sidebar{display:none}
+#report-view .wrap{max-width:none;padding:0}
+#report-view .layout{display:block}
+#report-view .stats,#report-view .kr-item,#report-view .panel{box-shadow:none;background:#fff}
+#report-view .kr-item{break-inside:avoid}
+#report-view .section-heading{break-after:avoid}
+#report-view .stats{margin:18px 0}
+#report-view .stat .value{font-size:28px}
+#report-view details{display:none}
+#report-view .footer{display:block}
+#report-view a{text-decoration:none}}
+@media(prefers-reduced-motion:reduce){#report-view{scroll-behavior:auto}}
+@media(prefers-reduced-transparency:reduce){#report-view .topbar,#report-view .stats{background:var(--paper);backdrop-filter:none;-webkit-backdrop-filter:none}}
+@media print{
+  body{display:block;height:auto;overflow:visible;background:#fff}
+  .app-header,#canvas-view{display:none!important}
+  .app-main{display:block}
+  #report-view,#report-view[hidden]{display:block!important;height:auto;overflow:visible}
+}
+
+/* A decorative layer only: keeps the header dimensions and all controls intact. */
+.app-hero::before{content:"";position:absolute;inset:0;z-index:0;pointer-events:none;background:radial-gradient(ellipse at 85% 25%,rgba(105,112,123,.12),transparent 70%)}
+#hero-background{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:0;pointer-events:none;opacity:.9;mask-image:linear-gradient(90deg,rgba(0,0,0,.3),#000 65%);-webkit-mask-image:linear-gradient(90deg,rgba(0,0,0,.3),#000 65%)}
+@media print{#hero-background{display:none!important}}
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-hero">
+      <canvas id="hero-background" aria-hidden="true"></canvas>
+      <div class="hero-copy">
+        <h1 id="page-title">技术中心 · OKR 关系图</h1>
+        <p id="page-summary">2026技术中心（部门/项目）目标管理　/　26 个 O · 100 个 KR（含 1 条未命名记录）　/　数据提取于 2026.10.19</p>
+      </div>
+      <div class="view-switch" role="tablist" aria-label="内容视图">
+        <button class="view-tab" id="canvas-tab" role="tab" aria-controls="canvas-view" aria-selected="true" data-view="canvas">关系图</button>
+        <button class="view-tab" id="report-tab" role="tab" aria-controls="report-view" aria-selected="false" tabindex="-1" data-view="report">进度日志</button>
+      </div>
+    </div>
+  </header>
+  <div class="app-main">
+    <section id="canvas-view" role="tabpanel" aria-labelledby="canvas-tab">
+      <div class="workspace-tools">
+        <div class="tools">
+          <div class="tool-group tool-search" role="group" aria-label="搜索与状态筛选">
+            <input id="search" placeholder="搜索目标、KR、负责人或衡量标准" aria-label="搜索">
+            <select id="status-filter" aria-label="状态过滤"><option value="">全部状态</option></select>
+            <button id="next">下一个匹配</button>
+            <span id="filter-count" aria-live="polite"></span><span id="found" aria-live="polite"></span>
+          </div>
+          <div class="tool-group" role="group" aria-label="展开与目标跳转">
+            <button id="overview">目标概览</button><button id="expand">展开全部 KR</button>
+            <select id="jump" aria-label="跳转中心目标"><option value="">跳转目标…</option></select>
+          </div>
+          <div class="tool-group" role="group" aria-label="缩放与画布移动">
+            <button id="minus" aria-label="缩小">−</button><span id="zoom">100%</span><button id="plus" aria-label="放大">＋</button>
+            <button id="reset">回到中心</button><button id="pan-left" aria-label="向左浏览">←</button><button id="pan-right" aria-label="向右浏览">→</button>
+          </div>
+        </div>
+      </div>
+      <main id="viewport" tabindex="0" aria-label="思维导图画布，可拖动或使用方向键移动">
+        <div id="stage"><div id="map"><svg id="lines"></svg><div class="node root" id="root"><div class="eyebrow">2026 / TECHNOLOGY CENTER</div><div class="title">技术中心<br>年度目标体系</div><div class="meta">父目标 → 子目标 → KR → 关联 KR</div></div><div id="branches"></div></div></div>
+      </main>
+      <canvas id="beam-canvas" aria-hidden="true"></canvas>
+      <aside id="detail" aria-label="节点详情"><button id="close" aria-label="关闭节点详情">×</button><div id="detailbody"></div></aside>
+      <footer class="canvas-footer"><p class="interaction-hint">拖动节点调整位置 · 拖动空白移动画布 · Ctrl/⌘ + 滚轮缩放</p><p class="source-note">连线依据原表“父目标”、O—KR 双向关联与 KR“父记录”。共享 KR 在各关联目标下重复展示；已合并 KR 保留在主 KR 下。1 条未命名且未关联的记录单列于本地核对分组。关系图读取全表，链接视图当前筛选“等待中”；可用状态筛选查看。点击节点查看衡量标准、基线值、数据来源等详情。 <a href="https://fcnpfto448dd.feishu.cn/wiki/P5wcw90OOiYxwlkAk06c5q5bnEg" target="_blank" rel="noopener">原始表格 ↗</a></p></footer>
+    </section>
+    <section id="report-view" role="tabpanel" aria-labelledby="report-tab" tabindex="0" hidden>
+<div class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">技术中心 / OKR 进度日志</a>
+      <nav class="nav" aria-label="报告导航">
+        <a href="#missing">未填写 · 18</a>
+        <a href="#filled">已填写 · 19</a>
+      </nav>
+    </div>
+  </div>
+
+  <div class="wrap" id="top">
+    <header class="hero">
+      <div>
+        <p class="eyebrow">2026 / 技术中心 / 例会前阅读材料</p>
+        <h1>进度日志汇总</h1>
+        <p class="subtitle">2026-10-12至2026-10-18 <span class="status">KR 状态：进行中</span></p>
+      </div>
+      <div class="stamp">
+        <p>按填报日期筛选 · 本周尚未结束</p>
+        <p>生成：2026-10-15T18:31:46+08:00</p>
+      </div>
+    </header>
+
+    <div class="stats" aria-label="填报概况">
+      <div class="stat">
+        <div class="label">本次筛选 KR 数</div>
+        <div class="value">37</div>
+        <div class="caption">读取时状态为进行中</div>
+      </div>
+      <div class="stat">
+        <div class="label">已填写</div>
+        <div class="value">19</div>
+        <div class="caption">14条独立日志 / 19条KR</div>
+      </div>
+      <div class="stat important">
+        <div class="label">未填写</div>
+        <div class="value">18</div>
+        <div class="caption">涉及 5 位负责人</div>
+      </div>
+      <div class="stat">
+        <div class="label">填写率</div>
+        <div class="value">51.4<span style="font-size:20px">%</span></div>
+        <div class="caption">19 / 37 · 按 KR 计数</div>
+      </div>
+    </div>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <p class="sidebar-title">负责人填报情况</p>
+        <table class="mini-table">
+          <thead><tr><th>负责人</th><th>总数</th><th>已填</th><th>未填</th></tr></thead>
+          <tbody>
+            <tr>
+              <td>刘赤坚</td><td>2</td><td>0</td>
+              <td class="strong">2</td>
+            </tr><tr>
+              <td>吴贺柏</td><td>5</td><td>5</td>
+              <td class="muted">0</td>
+            </tr><tr>
+              <td>左康波</td><td>3</td><td>3</td>
+              <td class="muted">0</td>
+            </tr><tr>
+              <td>张霞</td><td>1</td><td>1</td>
+              <td class="muted">0</td>
+            </tr><tr>
+              <td>李文娟</td><td>11</td><td>0</td>
+              <td class="strong">11</td>
+            </tr><tr>
+              <td>汐玥</td><td>6</td><td>6</td>
+              <td class="muted">0</td>
+            </tr><tr>
+              <td>焦凡</td><td>3</td><td>3</td>
+              <td class="muted">0</td>
+            </tr><tr>
+              <td>罗鑫</td><td>2</td><td>0</td>
+              <td class="strong">2</td>
+            </tr><tr>
+              <td>谭华兰</td><td>2</td><td>0</td>
+              <td class="strong">2</td>
+            </tr><tr>
+              <td>郭为民</td><td>1</td><td>1</td>
+              <td class="muted">0</td>
+            </tr><tr>
+              <td>金占凯</td><td>1</td><td>0</td>
+              <td class="strong">1</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="aside-note">
+          本周非空日志计已填。无进度说明计已填，但不表示产品有进展。
+          <a class="source-link" href="https://fcnpfto448dd.feishu.cn/wiki/P5wcw90OOiYxwlkAk06c5q5bnEg?from=from_copylink">查看唯一飞书数据源 ↗</a>
+        </p>
+      </aside>
+
+      <main>
+        <section class="section" id="focus">
+          <div class="section-heading"><h2>例会前重点</h2><span class="section-note">本周填报 · 截至读取时</span></div>
+          <div class="panel">
+            <div class="focus-row"><strong>补齐本周日志</strong><p>18条KR未填写：刘赤坚2条；李文娟11条；罗鑫2条；谭华兰2条；金占凯1条。本周尚未结束，统计截至读取时。</p></div><div class="focus-row"><strong>协调盘点资源</strong><p>渲染机梳理未按计划推进；需谈宇庆确定集中时间，并安排一人到机房协助。</p></div><div class="focus-row"><strong>评估停滞与暂停</strong><p>吴贺柏3条KR连续多周无进展并提出暂停建议；资产库试点已暂停并调整方向。请核对后续计划。</p></div><div class="focus-row"><strong>区分变更与实绩</strong><p>6条进行中NEXUS KR关联同一条口径变更日志。日志不计产品完成进展，尚未代表负责人评审或中心验收。</p></div><div class="focus-row"><strong>核对进度与证据</strong><p>5条KR的日志自报百分比与主表公式不同。3条外包相关KR开发完成、等待使用，需补实际使用与验收证据。</p></div>
+          </div>
+        </section>
+
+        <section class="section" id="missing">
+          <div class="section-heading">
+            <h2>一、未填写列表</h2><span class="section-note">18 条 KR / 5 位负责人</span>
+          </div>
+          <p class="section-intro">以下进行中KR在本周内无有效进度日志。未填写不等于未开展工作。</p>
+          <div class="panel table-wrap">
+            <table class="report-table">
+              <thead><tr><th>序号</th><th>负责人</th><th>KR 内容</th></tr></thead>
+              <tbody>
+                <tr data-kr-id="recvjzqMnGqYEw"><td class="num">1</td><td class="owner">刘赤坚</td><td>AI pipeline：开发公司内部的AIGC平台，满足公司数据安全、费用结算、用户体验，且相关人员满意度达到90分。<p class="micro">KR 记录：recvjzqMnGqYEw</p></td></tr><tr data-kr-id="recvk1YqV0xuiW"><td class="num">2</td><td class="owner">刘赤坚</td><td>AI视频生成：覆盖项目30%的产量，项目中直接使用ai视频来生产。<p class="micro">KR 记录：recvk1YqV0xuiW</p></td></tr><tr data-kr-id="recv7iQQxYidPv"><td class="num">3</td><td class="owner">李文娟</td><td>KR2：技术支持流程“标准化+自动化”，让问题从“提单→处理→关闭”不超过24小时 <p class="micro">KR 记录：recv7iQQxYidPv</p></td></tr><tr data-kr-id="recv7iRV6KE8W7"><td class="num">4</td><td class="owner">李文娟</td><td>KR5.本地机器使用率≥50%，渲染机使用率≥80%<p class="micro">KR 记录：recv7iRV6KE8W7</p></td></tr><tr data-kr-id="recv7iSa5pHlt9"><td class="num">5</td><td class="owner">李文娟</td><td>KR1.让80%的常见技术问题，能通过“自助工具”或“知识库”自己解决，不用找TD<p class="micro">KR 记录：recv7iSa5pHlt9</p></td></tr><tr data-kr-id="recvigf0s3yl6T"><td class="num">6</td><td class="owner">李文娟</td><td>KR1：懂业务 —— TD团队100%通过“懂业务”能力评估，每季度每人至少提出1条被业务/团队认可的优化建议，内部关键协作事项沟通认同率 ≥80%<p class="micro">KR 记录：recvigf0s3yl6T</p></td></tr><tr data-kr-id="recvigfgTlJ6e1"><td class="num">7</td><td class="owner">李文娟</td><td>KR2：可信赖 —— 2026年末，业务部门对TD服务满意度 ≥80%，关键需求响应率100%，问题闭环率 ≥95%<p class="micro">KR 记录：recvigfgTlJ6e1</p></td></tr><tr data-kr-id="recvj1bpg0EMdS"><td class="num">8</td><td class="owner">李文娟</td><td>KR3：能落地 —— 同类制作项目TD参与率 ≥90%，使用率 ≥80%，项目重复性问题发生率 ≤20%<p class="micro">KR 记录：recvj1bpg0EMdS</p></td></tr><tr data-kr-id="recvo1jJ9j6QGo"><td class="num">9</td><td class="owner">李文娟</td><td>KR6：每月100%发布《农场机器运营月报》，每季度100%完成调度沙盘演练，推动机器成本分摊规则100%落地执行，支撑资源流转效率提升≥20%<p class="micro">KR 记录：recvo1jJ9j6QGo</p></td></tr><tr data-kr-id="recvo1jLEt6fQY"><td class="num">10</td><td class="owner">李文娟</td><td>KR4.项目按紧急度与资源占用动态调配，关键任务按时完成率从85%→≥95%<p class="micro">KR 记录：recvo1jLEt6fQY</p></td></tr><tr data-kr-id="recvqoFsr45qjQ"><td class="num">11</td><td class="owner">李文娟</td><td>KR3.上线设备可视化看板，实现100%实时监控（5分钟刷新，延迟&lt;10秒）<p class="micro">KR 记录：recvqoFsr45qjQ</p></td></tr><tr data-kr-id="recvqoK3DZPbDh"><td class="num">12</td><td class="owner">李文娟</td><td>KR4.工具的触达监管 —— 工具使用率与开发成本做到同频，把维护+开发的重点80%以上放到排名靠前的50%的重点工具内 <p class="micro">KR 记录：recvqoK3DZPbDh</p></td></tr><tr data-kr-id="recvqoK6BHNFD6"><td class="num">13</td><td class="owner">李文娟</td><td>kR5.网页使用监管 —— 资产库、搜索、技术文档等常用网页体验升级维护，将50%以上开发工作投入到排名前50%的客户端<p class="micro">KR 记录：recvqoK6BHNFD6</p></td></tr><tr data-kr-id="recvfp9XOk8lBH"><td class="num">14</td><td class="owner">罗鑫</td><td>建立以产品价值为导向的技术项目管理流程，实现本年度技术成果在制作端的落地转化率不低于 85%<p class="micro">KR 记录：recvfp9XOk8lBH</p></td></tr><tr data-kr-id="recvfpa2RzzaK4"><td class="num">15</td><td class="owner">罗鑫</td><td>第二季度，跑通OKR目标管理体系，全部项目采用OKR管理，获得技术负责人及技术项目负责人 NPS ≥ 50%的正向评价。<p class="micro">KR 记录：recvfpa2RzzaK4</p></td></tr><tr data-kr-id="recvd30Mg1Oup2"><td class="num">16</td><td class="owner">谭华兰</td><td>搭建知识产权类agent，完善skills描述，针对知识产权类文档工作增速提效<p class="micro">KR 记录：recvd30Mg1Oup2</p></td></tr><tr data-kr-id="recvd30fBNVSDU"><td class="num">17</td><td class="owner">谭华兰</td><td>项目计划书提效50%以上，3个月完成所有既定任务<p class="micro">KR 记录：recvd30fBNVSDU</p></td></tr><tr data-kr-id="recvgn5W117HOq"><td class="num">18</td><td class="owner">金占凯</td><td>数据治理：完成 ShotGrid、Pipeline 与项目数据核心字段统一，建立不少于 15 项核心经营指标的实时数据看板，实现项目数据自动同步<p class="micro">KR 记录：recvgn5W117HOq</p></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="section" id="filled">
+          <div class="section-heading"><h2>二、已填写总结</h2><span class="section-note">19 条 KR / 逐条信号分析</span></div>
+          <p class="section-intro">按KR逐条汇总。共用口径变更日志保留原文，并明确非产品进展；未知信号不作无风险结论。</p>
+          <article class="kr-item" data-kr-id="recv6tsX0s3g1O">
+            <header class="kr-head">
+              <span class="index">1</span>
+              <div>
+                <h3>3.提升渲染运维技能，确保能独立处理渲染农场90%以上的频发事务</h3>
+                <p class="meta">
+                  吴贺柏<span>·</span>2026-10-15
+                  <span class="flag subdued">连续多周无进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本周无进度。负责人正在推进旧改项目资产入库；日志说明已连续多周无进度，并提出将状态改为暂停的建议。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>连续多周无进度；未给出恢复日期。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提出明确的新增资源需求。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>【分析】旧改项目资产入库工作占用当前精力。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】本条KR仍为进行中，需评估暂停建议与后续计划。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 吴贺柏 · 日志 reczz28NdBPe0RiY</p>
+                <pre>本周无进度，在推进旧改项目资产入库，连续多周无进度，是否可以将状态改为暂停</pre>
+              </div>
+              <p class="micro">KR 记录：recv6tsX0s3g1O</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recv6tt4Itgvlm">
+            <header class="kr-head">
+              <span class="index">2</span>
+              <div>
+                <h3>2.1搭建标准知识沉淀与维护机制，发布文档不少于20份</h3>
+                <p class="meta">
+                  吴贺柏<span>·</span>2026-10-15
+                  <span class="flag subdued">连续多周无进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本周无进度。负责人正在推进旧改项目资产入库；日志说明已连续多周无进度，并提出将状态改为暂停的建议。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>连续多周无进度；未给出恢复日期。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提出明确的新增资源需求。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>【分析】旧改项目资产入库工作占用当前精力。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】本条KR仍为进行中，需评估暂停建议与后续计划。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 吴贺柏 · 日志 reczz28NdB1DscCj</p>
+                <pre>本周无进度，在推进旧改项目资产入库，连续多周无进度，是否可以将状态改为暂停</pre>
+              </div>
+              <p class="micro">KR 记录：recv6tt4Itgvlm</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvdxZVVxaDfv">
+            <header class="kr-head">
+              <span class="index">3</span>
+              <div>
+                <h3>KR2.保障Deadline农场渲染机器信息真实准确，确保盘点时准确率达90%以上</h3>
+                <p class="meta">
+                  吴贺柏<span>·</span>2026-10-15
+                  
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>25%</b></span>
+                  <span>主表公式 <b>10%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>日志自报进度25%。渲染机梳理未按计划推进，原因是谈宇庆临时接收合成任务。需确定集中操作时间，并安排另一人到机房协助。已提前联系人员管理中心。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>渲染机梳理未按计划推进。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>机房操作以两人为宜；谈宇庆需明确时间，再安排一人协助。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>谈宇庆临时接收合成任务，占用原计划工作时间。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】协助人员与操作时间尚未落实，盘点准确率目标的推进存在风险。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 吴贺柏 · 日志 reczz28NdFBbqWFF</p>
+                <pre>25%，问题：1.渲染机梳理未能按照计划推进，原因：谈宇庆临时接收合成任务；人员协助：需要到机房现场操作机器，两个人最合适（已经与人员管理中心提前打招呼）由谈宇庆明确集中一个时间，在安排一个人协助</pre>
+              </div>
+              <p class="micro">KR 记录：recvdxZVVxaDfv</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvnrxbAYgfni">
+            <header class="kr-head">
+              <span class="index">4</span>
+              <div>
+                <h3>（量化通道）打通资产库使用数据分析通道，完成最少三项数据指标可视化，其中必须包含资产复用次数</h3>
+                <p class="meta">
+                  吴贺柏<span>·</span>2026-10-15
+                  <span class="flag subdued">连续多周无进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本周无进度。负责人正在推进旧改项目资产入库；日志说明已连续多周无进度，并提出将状态改为暂停的建议。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>连续多周无进度；未给出恢复日期。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提出明确的新增资源需求。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>【分析】旧改项目资产入库工作占用当前精力。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】本条KR仍为进行中，需评估暂停建议与后续计划。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 吴贺柏 · 日志 reczz28NdfmngWPc</p>
+                <pre>本周无进度，在推进旧改项目资产入库，连续多周无进度，是否可以将状态改为暂停</pre>
+              </div>
+              <p class="micro">KR 记录：recvnrxbAYgfni</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvnrxctw7YDR">
+            <header class="kr-head">
+              <span class="index">5</span>
+              <div>
+                <h3>（拓宽范围）升级扩充资产库，达成全环节可复用资产覆盖率100%</h3>
+                <p class="meta">
+                  吴贺柏<span>·</span>2026-10-15
+                  <span class="flag subdued">试点暂停 / 方向调整</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>以海螺湾为旧改项目试点的计划已暂停。当前正在调整方向，已发出调整方向调研问卷。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>试点已暂停；未说明新计划日期。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】新方向尚未确定；KR仍为进行中，需核对计划与状态。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 吴贺柏 · 日志 reczz28Ndd2bOQkw</p>
+                <pre>变更：以海螺湾为旧改项目试点已暂停，正在调整方向已发调整方向调研问卷</pre>
+              </div>
+              <p class="micro">KR 记录：recvnrxctw7YDR</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvgS55KZhT5f">
+            <header class="kr-head">
+              <span class="index">6</span>
+              <div>
+                <h3>KR2.任务管理全流程耗时缩短 ≥ 80%，审核周期 ≤ 1 天</h3>
+                <p class="meta">
+                  左康波<span>·</span>2026-10-15
+                  
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>95%</b></span>
+                  <span>主表公式 <b>90%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>日志自报进度95%，开发已完成，等待实际使用。日志未提供实际使用结果或KR目标达成证据。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未提及明确延期；当前等待实际使用。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】开发完成尚不足以证明本条KR的业务指标达标，需实际使用及验收证据。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 左康波 · 日志 reczz28Ncch0yxkS</p>
+                <pre>95%，开发完成，等实际使用</pre>
+              </div>
+              <p class="micro">KR 记录：recvgS55KZhT5f</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvgS5f13nFtV">
+            <header class="kr-head">
+              <span class="index">7</span>
+              <div>
+                <h3>KR3.落地至少25+条自动化预检输出规则，覆盖 100%交付场景，推动外包一次通过率提升至 90%</h3>
+                <p class="meta">
+                  左康波<span>·</span>2026-10-15
+                  
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>95%</b></span>
+                  <span>主表公式 <b>80%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>日志自报进度95%，开发已完成，等待实际使用。日志未提供实际使用结果或KR目标达成证据。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未提及明确延期；当前等待实际使用。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】开发完成尚不足以证明本条KR的业务指标达标，需实际使用及验收证据。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 左康波 · 日志 reczz28Ncd3Jqe2j</p>
+                <pre>95%，开发完成，等实际使用</pre>
+              </div>
+              <p class="micro">KR 记录：recvgS5f13nFtV</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvgS622KuEuA">
+            <header class="kr-head">
+              <span class="index">8</span>
+              <div>
+                <h3>KR4.达成外包任务与文档信息传达准确率 ≥ 99%</h3>
+                <p class="meta">
+                  左康波<span>·</span>2026-10-15
+                  
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>95%</b></span>
+                  <span>主表公式 <b>100%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>日志自报进度95%，开发已完成，等待实际使用。日志未提供实际使用结果或KR目标达成证据。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未提及明确延期；当前等待实际使用。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】开发完成尚不足以证明本条KR的业务指标达标，需实际使用及验收证据。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 左康波 · 日志 reczz28NcdO3iF35</p>
+                <pre>95%，开发完成，等实际使用</pre>
+              </div>
+              <p class="micro">KR 记录：recvgS622KuEuA</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvcXanuqvsV8">
+            <header class="kr-head">
+              <span class="index">9</span>
+              <div>
+                <h3>输出一份满足100%接入pipeline，消除80%现有人工备份操作环节的项目备份流程自动化改造方案，并获得评审会人员全员认可</h3>
+                <p class="meta">
+                  张霞<span>·</span>2026-10-15
+                  
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>80%</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>正在进行项目备份流程与人工操作盘点、痛点原因及改进分析，日志自报进度80%。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】日志未说明全员评审结果，也未提供接入与人工操作消除比例的验证数据。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 张霞 · 日志 reczz28NeJ4VyN7j</p>
+                <pre>项目备份流程、人工操作盘点，痛点原因及改进分析，80%</pre>
+              </div>
+              <p class="micro">KR 记录：recvcXanuqvsV8</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recv6JwWSu2WeV">
+            <header class="kr-head">
+              <span class="index">10</span>
+              <div>
+                <h3>NEXUS 正式上线试点 NPS≥30分，有效样本≥20，关闭Top5高频问题中的≥4项</h3>
+                <p class="meta">
+                  汐玥<span>·</span>2026-10-15
+                  <span class="flag subdued">口径变更 / 非产品进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>33%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本条 KR 关联一条共用口径变更日志：16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。日志仅说明口径与计划变更，未报告本条KR的产品完成进展。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未完成项顺延Q4，计划截止2026-12-31；尚未代表负责人评审或中心验收。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>列明执行、技术评审、架构咨询、中心验收及O负责人角色；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>正式环境遥测、NPS答卷及验收记录须可追溯；测试、演练、mock不计实绩。无样本或分母不足时标为未可计算；尚未评审验收。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T12:09:50.000+08:00 · 汐玥 · 日志 reczz28NY7D1sxkV</p>
+                <pre>Q4衡量口径草案修订（2026-10-15）：按本次用户指令将16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。合并AI Coding、事件与埋点、重复NPS、路径与性能、客户端流程/成功率/模板复用；6条源记录保留为合并历史。目标数值仅采用正式上线后正式环境遥测，NPS直接答卷及规范/案例/场景验收记录须可关联追溯；测试、演练、mock不计目标实绩，无样本/分母不足标记未可计算。责任依据技术中心RACI与NEXUS人员名单，执行汐玥、技术评审郭为民、架构咨询左康波、中心验收罗鑫，工程化O负责人刘赤坚。此条仅记录口径与计划变更，尚未代表O负责人评审或中心验收，不计产品完成进展。</pre>
+              </div>
+              <p class="micro">KR 记录：recv6JwWSu2WeV</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvj5BaADqHT0">
+            <header class="kr-head">
+              <span class="index">11</span>
+              <div>
+                <h3>建成 NEXUS 统一事件与遥测体系：覆盖5类核心指标、5个模块及≥25个关键事件，上报成功率≥95%</h3>
+                <p class="meta">
+                  汐玥<span>·</span>2026-10-15
+                  <span class="flag subdued">口径变更 / 非产品进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本条 KR 关联一条共用口径变更日志：16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。日志仅说明口径与计划变更，未报告本条KR的产品完成进展。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未完成项顺延Q4，计划截止2026-12-31；尚未代表负责人评审或中心验收。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>列明执行、技术评审、架构咨询、中心验收及O负责人角色；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>正式环境遥测、NPS答卷及验收记录须可追溯；测试、演练、mock不计实绩。无样本或分母不足时标为未可计算；尚未评审验收。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T12:09:50.000+08:00 · 汐玥 · 日志 reczz28NY7D1sxkV</p>
+                <pre>Q4衡量口径草案修订（2026-10-15）：按本次用户指令将16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。合并AI Coding、事件与埋点、重复NPS、路径与性能、客户端流程/成功率/模板复用；6条源记录保留为合并历史。目标数值仅采用正式上线后正式环境遥测，NPS直接答卷及规范/案例/场景验收记录须可关联追溯；测试、演练、mock不计目标实绩，无样本/分母不足标记未可计算。责任依据技术中心RACI与NEXUS人员名单，执行汐玥、技术评审郭为民、架构咨询左康波、中心验收罗鑫，工程化O负责人刘赤坚。此条仅记录口径与计划变更，尚未代表O负责人评审或中心验收，不计产品完成进展。</pre>
+              </div>
+              <p class="micro">KR 记录：recvj5BaADqHT0</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvj5F8My5zSX">
+            <header class="kr-head">
+              <span class="index">12</span>
+              <div>
+                <h3>完成内部与外包各≥1个项目组正式试点，每组10—20人，周活跃率≥70%</h3>
+                <p class="meta">
+                  汐玥<span>·</span>2026-10-15
+                  <span class="flag subdued">口径变更 / 非产品进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本条 KR 关联一条共用口径变更日志：16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。日志仅说明口径与计划变更，未报告本条KR的产品完成进展。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未完成项顺延Q4，计划截止2026-12-31；尚未代表负责人评审或中心验收。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>列明执行、技术评审、架构咨询、中心验收及O负责人角色；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>正式环境遥测、NPS答卷及验收记录须可追溯；测试、演练、mock不计实绩。无样本或分母不足时标为未可计算；尚未评审验收。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T12:09:50.000+08:00 · 汐玥 · 日志 reczz28NY7D1sxkV</p>
+                <pre>Q4衡量口径草案修订（2026-10-15）：按本次用户指令将16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。合并AI Coding、事件与埋点、重复NPS、路径与性能、客户端流程/成功率/模板复用；6条源记录保留为合并历史。目标数值仅采用正式上线后正式环境遥测，NPS直接答卷及规范/案例/场景验收记录须可关联追溯；测试、演练、mock不计目标实绩，无样本/分母不足标记未可计算。责任依据技术中心RACI与NEXUS人员名单，执行汐玥、技术评审郭为民、架构咨询左康波、中心验收罗鑫，工程化O负责人刘赤坚。此条仅记录口径与计划变更，尚未代表O负责人评审或中心验收，不计产品完成进展。</pre>
+              </div>
+              <p class="micro">KR 记录：recvj5F8My5zSX</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvj5FcgVYMba">
+            <header class="kr-head">
+              <span class="index">13</span>
+              <div>
+                <h3>迁移旧 Launcher 核心生产场景：高频入口覆盖≥80%，高频操作可在NEXUS完成≥60%</h3>
+                <p class="meta">
+                  汐玥<span>·</span>2026-10-15
+                  <span class="flag subdued">口径变更 / 非产品进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本条 KR 关联一条共用口径变更日志：16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。日志仅说明口径与计划变更，未报告本条KR的产品完成进展。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未完成项顺延Q4，计划截止2026-12-31；尚未代表负责人评审或中心验收。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>列明执行、技术评审、架构咨询、中心验收及O负责人角色；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>正式环境遥测、NPS答卷及验收记录须可追溯；测试、演练、mock不计实绩。无样本或分母不足时标为未可计算；尚未评审验收。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T12:09:50.000+08:00 · 汐玥 · 日志 reczz28NY7D1sxkV</p>
+                <pre>Q4衡量口径草案修订（2026-10-15）：按本次用户指令将16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。合并AI Coding、事件与埋点、重复NPS、路径与性能、客户端流程/成功率/模板复用；6条源记录保留为合并历史。目标数值仅采用正式上线后正式环境遥测，NPS直接答卷及规范/案例/场景验收记录须可关联追溯；测试、演练、mock不计目标实绩，无样本/分母不足标记未可计算。责任依据技术中心RACI与NEXUS人员名单，执行汐玥、技术评审郭为民、架构咨询左康波、中心验收罗鑫，工程化O负责人刘赤坚。此条仅记录口径与计划变更，尚未代表O负责人评审或中心验收，不计产品完成进展。</pre>
+              </div>
+              <p class="micro">KR 记录：recvj5FcgVYMba</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvj5FhTaOWSW">
+            <header class="kr-head">
+              <span class="index">14</span>
+              <div>
+                <h3>NEXUS 核心路径≤3步且成功率≥90%；页面加载P95≤3秒、入口成功率≥95%、关键API错误率≤1%</h3>
+                <p class="meta">
+                  汐玥<span>·</span>2026-10-15
+                  <span class="flag subdued">口径变更 / 非产品进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本条 KR 关联一条共用口径变更日志：16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。日志仅说明口径与计划变更，未报告本条KR的产品完成进展。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未完成项顺延Q4，计划截止2026-12-31；尚未代表负责人评审或中心验收。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>列明执行、技术评审、架构咨询、中心验收及O负责人角色；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>正式环境遥测、NPS答卷及验收记录须可追溯；测试、演练、mock不计实绩。无样本或分母不足时标为未可计算；尚未评审验收。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T12:09:50.000+08:00 · 汐玥 · 日志 reczz28NY7D1sxkV</p>
+                <pre>Q4衡量口径草案修订（2026-10-15）：按本次用户指令将16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。合并AI Coding、事件与埋点、重复NPS、路径与性能、客户端流程/成功率/模板复用；6条源记录保留为合并历史。目标数值仅采用正式上线后正式环境遥测，NPS直接答卷及规范/案例/场景验收记录须可关联追溯；测试、演练、mock不计目标实绩，无样本/分母不足标记未可计算。责任依据技术中心RACI与NEXUS人员名单，执行汐玥、技术评审郭为民、架构咨询左康波、中心验收罗鑫，工程化O负责人刘赤坚。此条仅记录口径与计划变更，尚未代表O负责人评审或中心验收，不计产品完成进展。</pre>
+              </div>
+              <p class="micro">KR 记录：recvj5FhTaOWSW</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvj5G3MOsGPZ">
+            <header class="kr-head">
+              <span class="index">15</span>
+              <div>
+                <h3>基于正式运行遥测完成≥4次独立产品优化，留存上线前后同口径结果</h3>
+                <p class="meta">
+                  汐玥<span>·</span>2026-10-15
+                  <span class="flag subdued">口径变更 / 非产品进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本条 KR 关联一条共用口径变更日志：16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。日志仅说明口径与计划变更，未报告本条KR的产品完成进展。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未完成项顺延Q4，计划截止2026-12-31；尚未代表负责人评审或中心验收。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>列明执行、技术评审、架构咨询、中心验收及O负责人角色；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>正式环境遥测、NPS答卷及验收记录须可追溯；测试、演练、mock不计实绩。无样本或分母不足时标为未可计算；尚未评审验收。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T12:09:50.000+08:00 · 汐玥 · 日志 reczz28NY7D1sxkV</p>
+                <pre>Q4衡量口径草案修订（2026-10-15）：按本次用户指令将16条KR合并为10条有效草案，未完成项顺延Q4，计划截止2026-12-31。合并AI Coding、事件与埋点、重复NPS、路径与性能、客户端流程/成功率/模板复用；6条源记录保留为合并历史。目标数值仅采用正式上线后正式环境遥测，NPS直接答卷及规范/案例/场景验收记录须可关联追溯；测试、演练、mock不计目标实绩，无样本/分母不足标记未可计算。责任依据技术中心RACI与NEXUS人员名单，执行汐玥、技术评审郭为民、架构咨询左康波、中心验收罗鑫，工程化O负责人刘赤坚。此条仅记录口径与计划变更，尚未代表O负责人评审或中心验收，不计产品完成进展。</pre>
+              </div>
+              <p class="micro">KR 记录：recvj5G3MOsGPZ</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvoFisksifTZ">
+            <header class="kr-head">
+              <span class="index">16</span>
+              <div>
+                <h3>KR4（prv管线维护）：建立 prv 管线常态化跟踪机制，服务可用率 ≥ 99.5%，故障平均恢复时间（MTTR）≤ 30 分钟</h3>
+                <p class="meta">
+                  焦凡<span>·</span>2026-10-15
+                  
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>95%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>正在重新评估prv管线完成情况，进行阶段总结，并确认是否启动下期规划。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】当前日志未提供服务可用率与MTTR数据，无法核实KR指标达成。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · fan@(焦凡) · 日志 reczz28NcbG9p6mV</p>
+                <pre>重新评估prv管线的完成情况，阶段性总结，确认是否要开启下期规划计划</pre>
+              </div>
+              <p class="micro">KR 记录：recvoFisksifTZ</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvoyAwWpTxCo">
+            <header class="kr-head">
+              <span class="index">17</span>
+              <div>
+                <h3>KR1（渲染管线）：建成统一渲染管线标准并全面落地，标准提交入口覆盖率 ≥ 95%，关键渲染记录率达 90% 以上</h3>
+                <p class="meta">
+                  焦凡<span>·</span>2026-10-15
+                  <span class="flag subdued">本周无进度</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>75%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本周无进度，等待项目渲染周期。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>本周无进度；未明确延期或恢复时间。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>依赖项目渲染周期；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】制作周期尚未进入可推进阶段，目标验证存在外部依赖。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 焦凡 · 日志 reczz28NcZUW4Ptk</p>
+                <pre>本周无进度，等待项目渲染周期</pre>
+              </div>
+              <p class="micro">KR 记录：recvoyAwWpTxCo</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvoyBbZgy448">
+            <header class="kr-head">
+              <span class="index">18</span>
+              <div>
+                <h3>KR2（合成管线）：实现合成管线与流程 2.0 深度集成，全流程标准数据接口覆盖率 ≥ 95%</h3>
+                <p class="meta">
+                  焦凡<span>·</span>2026-10-15
+                  <span class="flag subdued">本周无进度</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>21%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>本周无进度，等待怪奇制作周期。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>本周无进度；未明确延期或恢复时间。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>依赖怪奇制作周期；未提出新增资源申请。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】制作周期尚未进入可推进阶段，目标验证存在外部依赖。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 焦凡 · 日志 reczz28NcaBf1XSa</p>
+                <pre>本周无进度，等待怪奇制作周期</pre>
+              </div>
+              <p class="micro">KR 记录：recvoyBbZgy448</p>
+            </details>
+          </article><article class="kr-item" data-kr-id="recvk42vkQosHe">
+            <header class="kr-head">
+              <span class="index">19</span>
+              <div>
+                <h3>数据应用：实现5条业务的全生命周期的行为分析。</h3>
+                <p class="meta">
+                  郭为民<span>·</span>2026-10-15
+                  <span class="flag subdued">暂无具体进展</span>
+                </p>
+              </div>
+            </header>
+            <div class="kr-body">
+              <div class="progress">
+                <p class="percent">
+                  <span>日志进度 <b>未填写百分比</b></span>
+                  <span>主表公式 <b>0%</b><small>（读取时）</small></span>
+                </p>
+                <p class="label">进度说明</p><p>暂无具体进展，仅按需求更新看板。同时穿插处理方案收集、趋势报告及项目答辩工作。</p>
+              </div>
+              <dl class="signals">
+                <div class="signal"><dt>延期</dt><dd>未提及明确延期。</dd></div>
+                <div class="signal"><dt>资源需求</dt><dd>未提及。</dd></div>
+                <div class="signal"><dt>冲突</dt><dd>【分析】方案收集、趋势报告及答辩工作与本条KR并行。</dd></div>
+                <div class="signal"><dt>风险</dt><dd>【分析】尚未报告5条业务行为分析的落地情况。</dd></div>
+              </dl>
+            </div>
+            <details class="evidence">
+              <summary>查看日志原文与记录编号</summary>
+              <div class="evidence-entry">
+                <p class="micro">2026-10-15T00:00:00.000+08:00 · 郭为民 · 日志 reczz28NcKYfshKc</p>
+                <pre>暂无具体进展，仅完成看板的按需求更新。穿插进行方案收集、趋势报告、项目答辩的工作</pre>
+              </div>
+              <p class="micro">KR 记录：recvk42vkQosHe</p>
+            </details>
+          </article>
+        </section>
+
+        <section class="section" id="differences">
+          <div class="section-heading"><h2>进度字段待核对</h2><span class="section-note">5条KR / 待核对</span></div>
+          <p class="section-intro">日志自报百分比与读取时主表公式不同。两者可能口径不同，请负责人核对；本报告未改写任何进度。</p>
+          <div class="panel table-wrap">
+            <table class="report-table">
+              <thead><tr><th>负责人</th><th>KR 内容</th><th>日志进度</th><th>主表公式<br>（读取时）</th></tr></thead>
+              <tbody>
+                <tr><td class="owner">吴贺柏</td><td>KR2.保障Deadline农场渲染机器信息真实准确，确保盘点时准确率达90%以上</td><td class="percent-cell">25%</td><td class="percent-cell">10%</td></tr><tr><td class="owner">左康波</td><td>KR2.任务管理全流程耗时缩短 ≥ 80%，审核周期 ≤ 1 天</td><td class="percent-cell">95%</td><td class="percent-cell">90%</td></tr><tr><td class="owner">左康波</td><td>KR3.落地至少25+条自动化预检输出规则，覆盖 100%交付场景，推动外包一次通过率提升至 90%</td><td class="percent-cell">95%</td><td class="percent-cell">80%</td></tr><tr><td class="owner">左康波</td><td>KR4.达成外包任务与文档信息传达准确率 ≥ 99%</td><td class="percent-cell">95%</td><td class="percent-cell">100%</td></tr><tr><td class="owner">张霞</td><td>输出一份满足100%接入pipeline，消除80%现有人工备份操作环节的项目备份流程自动化改造方案，并获得评审会人员全员认可</td><td class="percent-cell">80%</td><td class="percent-cell">0%</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+
+      <section class="section" id="method"><div class="section-heading"><h2>统计口径、数据核对与边界</h2></div><div class="panel method"><ol><li>时间按Asia/Shanghai自然周统计：2026-10-12 00:00（含）至2026-10-19 00:00（不含），以日志“日期”字段为准。生成时间：2026-10-15T18:31:46+08:00。本周尚未结束。</li><li>筛选主表当前状态为“进行中”的37条KR；不是只保留有本周日志的KR。以KR记录编号去重，19条已填写、18条未填写，填写率51.4%。</li><li>有效日志须有本周日期、关联KR及非空进展说明。本次19条已填KR均有负责人账号匹配的日志。“本周无进度”等非空说明计已填写，但不表示工作有进展。</li><li>按日志中的KR关联记录ID连接，负责人按参与人记录ID及账号连接，不按标题或姓名模糊匹配。同名或相似KR不合并。1条日志关联10条KR，其中6条当前进行中；按6条KR计已填，日志原文重复展示但不重复计独立日志。</li><li>完整读取KR关键结果99条（rev 3672）、进度日志142条（rev 516）、OKR参与人15条（rev 537），各表has_more=false。表均为all_records、仅投影所需字段。本周15条日志中，14条独立日志关联进行中KR；另1条关联的KR不属当前状态范围。</li><li>数据核对：源表记录ID无重复；本周日志的KR关联无悬空；37条KR的负责人关联均可解析。按KR计数，负责人合计与总数一致。主表公式与日志自报进度可能采用不同口径，差异仅提示核对，不自动判错或改写。</li><li>未提及某类信号不表示不存在；“【分析】”为依据日志作出的判断，不是源数据明示事实。无日志百分比时不从主表补推。本报告未读取里程碑明细、评审证据或其他数据源，不验证业务指标实际达成。</li><li>唯一来源：https://fcnpfto448dd.feishu.cn/wiki/P5wcw90OOiYxwlkAk06c5q5bnEg?from=from_copylink；Wiki解析为Base Oh4mb2brqaxogAsrnSmcM6lUnPh。只读汇总，未修改飞书源数据。</li></ol></div></section></main>
+    </div>
+
+    <footer class="footer">
+      <p>2026-10-12至2026-10-18 · KR 状态：进行中 · 37 = 19 + 18</p>
+      <p>只读汇总 · 未修改飞书源数据 · 单文件离线可读</p>
+    </footer>
+  </div>
+    </section>
+  </div>
+<script id="dataset" type="application/json">{"nodes":{"recv6zjlY0HiVp":{"id":"recv6zjlY0HiVp","type":"o","title":"目标5：构建技术中心数字化与智能化能力体系，提升技术支持效率与生产支撑能力。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":0,"children":["recv6MtB89rNKj","recvcT26K44JRG","recvd2ZSlgqWUr","recvdkuuvGnct1","recve1ijnmuY3K","recvmdZyYuxDcG","recvnrelF1TIsu","recvk31Ccrg1qx","recvk31QFztnBN","recvk3247pXpkf"]},"recv6JjOVeA89D":{"id":"recv6JjOVeA89D","type":"o","title":"让 NEXUS 成为项目组可信赖的统一入口，完成旧 Launcher 核心场景迁移，建立数据闭环能力与可复用的内部工具交付体系","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"","end":"","shared":0,"children":["recvj5BaADqHT0","recv6JwWSu2WeV","recvj5F8My5zSX","recvj5FcgVYMba","recvj5FhTaOWSW","recvj5FSyPqRvJ","recvj5G3MOsGPZ"]},"recv6MtB89rNKj":{"id":"recv6MtB89rNKj","type":"o","title":"数字化：（管理TD）    让技术支持更智能、更高效，用工具和流程帮制作团队“少跑腿、少卡壳、多出活”","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"27.9%","start":"","end":"","shared":0,"children":["recv7iSa5pHlt9","recv7iQQxYidPv","recvqoK03QkZtb","recvqoK3DZPbDh","recvqoK6BHNFD6","recv7iSM3DbgsD","recv7iSOB1ZtAZ","recv7iSR1OZh5R","recv7iSVRlK9TQ","recv7iSY6jrVxA","recv7iT6SDV3cm","recv7iT9EwGZpm","recv7iTcnQF1oT","recv7iSuOwv3Mj"]},"recv7kYBkeg6Hk":{"id":"recv7kYBkeg6Hk","type":"o","title":"三维生产流程：（USD Pipeline）重塑影视工业化管线协同的下一代3D创作环境，极大解放艺术与技术团队的创造力","owner":"左康波","dept":"TD部","period":"Q2","status":"已暂停","progress":"","start":"","end":"","shared":0,"children":["recv7kZrwHRrzy","recv7l0Bo1F4my","recv7l1lsnIe74","recv7l4cqAioSJ","recvdQ77I2yGsk"]},"recv7FxOoXT1VI":{"id":"recv7FxOoXT1VI","type":"o","title":"AI Pipeline：完成传统制作及开发流程向 AI 协同生产模式的转化","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"进行中","progress":"50%","start":"","end":"","shared":0,"children":["recv7FIxevLkDm","recvjXTWgS2rD2"]},"recv7FTbVBjzwl":{"id":"recv7FTbVBjzwl","type":"o","title":"三维生产流程：（内部）打通全公司生产环节的数据流，基于流程2.0实现上下游数据的准确传递","owner":"焦凡","dept":"TD部","period":"Q3","status":"进行中","progress":"68.8%","start":"","end":"","shared":0,"children":["recvoyAwWpTxCo","recvoyBbZgy448","recvoFhqhZLS6R","recvoFisksifTZ"]},"recv82MSFud2Jt":{"id":"recv82MSFud2Jt","type":"o","title":"目标2：建立统一、可追踪的数据化生产体系，为 AI 协同生产提供基础。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"","start":"","end":"","shared":0,"children":["recv6JjOVeA89D","recvg69MolYJlG","recv7iQrsaD3ec","reczz28NY6PnuPQk","recviYRijJrQ1q","recvj4ydshz7K0","recvj4yjxmC9sf","recvj4ynM6RTbX","recvj4yr0WFU6m"]},"recv8y81YJc1pi":{"id":"recv8y81YJc1pi","type":"o","title":"目标1：本年度，通过Pipeline优化和AI嵌入，迭代生产系统。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"","start":"","end":"","shared":0,"children":["recv7kYBkeg6Hk","recv7FxOoXT1VI","recv7FTbVBjzwl","recvgQX4ONUJsM","recvj5iWXSYSNp","reczz28NY6PnwmlN"]},"recv9pfD96GgJq":{"id":"recv9pfD96GgJq","type":"o","title":"目标4：成为业务部门信赖的专业技术团队","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"11.4%","start":"","end":"","shared":0,"children":["recvemR38GeUfD","recveR94XjPqm8","recveRpX0opUiU","recvfp9XOk8lBH","recvfpa2RzzaK4","recvfpamNIhT1c"]},"recvcu5C0TLiw4":{"id":"recvcu5C0TLiw4","type":"o","title":"目标3：三维生产流程：为XR类业务建立高效、优质的内容生成基座","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"等待中","progress":"0%","start":"","end":"","shared":0,"children":["recvg4AmoWFwqU","recvg4BbAtadpw","recvj0W7ThvAWx"]},"recvcw4MIdus3G":{"id":"recvcw4MIdus3G","type":"o","title":"目标6：AI Pipeline：跑通“AI漫剧”产线，打通可盈利的新商业模式","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"已中止","progress":"","start":"","end":"","shared":0,"children":["recvdJemcNuNT9","recvdJeoaQiTbd","recvdJeqdtJuq2"]},"recvcT26K44JRG":{"id":"recvcT26K44JRG","type":"o","title":"数字化：（规范制定）彻底革新项目文件备份流程，建成自动化、全链路可追溯的透明化项目文件管理机制","owner":"张霞","dept":"数字资产部","period":"Q4","status":"已确认","progress":"37.5%","start":"","end":"","shared":0,"children":["recvcXanuqvsV8"]},"recvd2ZSlgqWUr":{"id":"recvd2ZSlgqWUr","type":"o","title":"AI Pipeline：AI Agent 赋能项目计划书攥写及知识产权维护，提高工作效率，解放生产力","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"37.5%","start":"","end":"","shared":0,"children":["recvd30fBNVSDU","recvd30Mg1Oup2"]},"recvdkuuvGnct1":{"id":"recvdkuuvGnct1","type":"o","title":"数字化：（农场）完善硬件分级标准，推动企业硬件资源透明化，增强内部资源流转效率","owner":"李文娟","dept":"TD部","period":"Q3","status":"进行中","progress":"37.2%","start":"","end":"","shared":0,"children":["recvdxZVVxaDfv","recvj0M2Q4bl7D","recvo1jJ9j6QGo","recvo1jLEt6fQY","recv7iRV6KE8W7","recvqoFsr45qjQ"]},"recve1ijnmuY3K":{"id":"recve1ijnmuY3K","type":"o","title":"三维生产流程：（相机）构建特种电影AI立体化生产技术体系，完成从“静态知识库”到“动态智能体”的技术跨越","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":0,"children":["recvjoBcb9NtEP","recvjoBVihc1zf","recvjoEodbnhvO"]},"recvemR38GeUfD":{"id":"recvemR38GeUfD","type":"o","title":"部门能力（TD部）：深耕技术支撑，提升服务效能，做业务部门最信赖的 TD 伙伴。","owner":"李文娟","dept":"TD部","period":"Q4","status":"已确认","progress":"24.2%","start":"","end":"","shared":0,"children":["recvigf0s3yl6T","recvigfgTlJ6e1","recvj1bpg0EMdS"]},"recveR94XjPqm8":{"id":"recveR94XjPqm8","type":"o","title":"部门能力（数字资产部）：成为技术扎实、流程标准、协同高效的数字资产团队","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"进行中","progress":"0%","start":"","end":"","shared":0,"children":["recvfHKc9GkmJ9","recvfHKuqyZexH","recv6tt4Itgvlm","recv6tsX0s3g1O"]},"recveRpX0opUiU":{"id":"recveRpX0opUiU","type":"o","title":"部门能力（研发部）：以专业技术赋能工艺革新，实现研发部懂行化转型。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已确认","progress":"","start":"","end":"","shared":0,"children":["recvhu4AQOoEIc","recvhvYRUGq2vn"]},"recvg69MolYJlG":{"id":"recvg69MolYJlG","type":"o","title":"数字化：（管理）构建数据驱动型制作管理模式，实现生产要素标准化与项目管控全局可视化","owner":"金占凯","dept":"研发部","period":"Q3","status":"进行中","progress":"12%","start":"","end":"","shared":0,"children":["recvgn5FDoGJGm","recvgn5W117HOq","recvgn63DFI1ZK","recvgn6a7X2QpU"]},"recvgQX4ONUJsM":{"id":"recvgQX4ONUJsM","type":"o","title":"三维生产流程：（外包）打造自动化的动画外包管理平台，显著降低沟通成本和文件交付风险","owner":"左康波","dept":"TD部","period":"Q3","status":"进行中","progress":"88.8%","start":"","end":"","shared":0,"children":["recvgS55KZhT5f","recvgS5f13nFtV","recvgS622KuEuA","recviVvM2o03QM"]},"recv7iQrsaD3ec":{"id":"recv7iQrsaD3ec","type":"o","title":"数字化：（收集）建成覆盖生产业务全生命周期的行为分析体系，为公司核心生产业务成功提效提供数据支撑","owner":"郭为民","dept":"研发部","period":"Q3","status":"进行中","progress":"0%","start":"","end":"","shared":0,"children":["recvk41HJZxNsw","recvk41RbTBHBt","recvk42vkQosHe"]},"recvj5iWXSYSNp":{"id":"recvj5iWXSYSNp","type":"o","title":"AI Pipeline：跑通标准化AI视频生产制作Pipeline，让公司具备AI视频制作能力","owner":"刘赤坚","dept":"TD部","period":"Q3","status":"进行中","progress":"0%","start":"","end":"","shared":0,"children":["recvjzqt8pQxWK","recvjzqMnGqYEw","recvk1YqV0xuiW"]},"recvmdZyYuxDcG":{"id":"recvmdZyYuxDcG","type":"o","title":"数字化：（管理）建立项目相机相关资产标准化管理体系，实现相机相关文件全链路可追溯与团队高效协作","owner":"李城佑","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":0,"children":["recvme2ZxL5af2","recvme34WGCqgh","recvme4C2E1a5U"]},"recvnrelF1TIsu":{"id":"recvnrelF1TIsu","type":"o","title":"数字化：（资产库）拓宽资产库覆盖范围，构建数据量化分析通道，持续提升资产复用率","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"进行中","progress":"0%","start":"","end":"","shared":0,"children":["recvnrxbAYgfni","recvnrxctw7YDR","recvnrxzAYJ4cu"]},"reczz28NY6PnwmlN":{"id":"reczz28NY6PnwmlN","type":"o","title":"AI Pipeline：内部工具工程化与 AI Coding 规范落地","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"待讨论","progress":"31.7%","start":"","end":"","shared":0,"children":["recvj5GU1MNgZD","recvj5HQoa6rNr","recvj5I089IwrP"]},"reczz28NY6PnuPQk":{"id":"reczz28NY6PnuPQk","type":"o","title":"数字化：（收集）建成NEXUS行为分析体系，为生产业务提效提供数据支撑（Q4续期）","owner":"郭为民","dept":"研发部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":0,"children":["recv6JwWSu2WeV","recvj5BaADqHT0","recvj5FSyPqRvJ","recvj5G3MOsGPZ"]},"recv6tsX0s3g1O":{"id":"recv6tsX0s3g1O","type":"k","title":"3.提升渲染运维技能，确保能独立处理渲染农场90%以上的频发事务","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"进行中","progress":"0%","start":"2026-06-17T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"由数字资产部独立处理90%以上的频发事务","baseline":"当前未完善农场事务处理记录表，无明确基线","dataSource":"农场事务处理记录表","description":"","priority":"P1","rating":"挑战","assistants":"汐玥","objectiveIds":["recveR94XjPqm8"],"parentResultIds":[]},"recv6tt4Itgvlm":{"id":"recv6tt4Itgvlm","type":"k","title":"2.1搭建标准知识沉淀与维护机制，发布文档不少于20份","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"进行中","progress":"0%","start":"2026-07-16T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"发布20份以上的标准知识沉淀与维护文档","baseline":"当前没有明确发布的文档","dataSource":"以Wiki上由数字资产部正式发布的规范文档数量为数据来源","description":"","priority":"P1","rating":"一般","assistants":"","objectiveIds":["recveR94XjPqm8"],"parentResultIds":[]},"recv7iQQxYidPv":{"id":"recv7iQQxYidPv","type":"k","title":"KR2：技术支持流程“标准化+自动化”，让问题从“提单→处理→关闭”不超过24小时 ","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"17%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P1","rating":"一般","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iRV6KE8W7":{"id":"recv7iRV6KE8W7","type":"k","title":"KR5.本地机器使用率≥50%，渲染机使用率≥80%","owner":"李文娟","dept":"TD部","period":"Q3","status":"进行中","progress":"10%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recvdkuuvGnct1"],"parentResultIds":[]},"recv7iSa5pHlt9":{"id":"recv7iSa5pHlt9","type":"k","title":"KR1.让80%的常见技术问题，能通过“自助工具”或“知识库”自己解决，不用找TD","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"48%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iSuOwv3Mj":{"id":"recv7iSuOwv3Mj","type":"k","title":"上传报错pdg处理异常问题归总跟自动查询","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iSM3DbgsD":{"id":"recv7iSM3DbgsD","type":"k","title":"灯光模版","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iSOB1ZtAZ":{"id":"recv7iSOB1ZtAZ","type":"k","title":" 环境布局模版（草，森林等）","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iSR1OZh5R":{"id":"recv7iSR1OZh5R","type":"k","title":"材质球","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iSVRlK9TQ":{"id":"recv7iSVRlK9TQ","type":"k","title":"群集","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iSY6jrVxA":{"id":"recv7iSY6jrVxA","type":"k","title":"特效模板","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iT6SDV3cm":{"id":"recv7iT6SDV3cm","type":"k","title":"通过当前的ppl,dbg记录到知识库，方便后续查询相关的制作内容，作为开发与制作的方案","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iT9EwGZpm":{"id":"recv7iT9EwGZpm","type":"k","title":"制作方案查询","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7iTcnQF1oT":{"id":"recv7iTcnQF1oT","type":"k","title":"dbg查询","owner":"李文娟","dept":"TD部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recv7kZrwHRrzy":{"id":"recv7kZrwHRrzy","type":"k","title":"构建标准化、模块化的 USD 流程架构，解决传统资产管理痛点","owner":"左康波","dept":"TD部","period":"Q2","status":"待讨论","progress":"","start":"2026-03-01T00:00:00.000+08:00","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P1","rating":"","assistants":"","objectiveIds":["recv7kYBkeg6Hk"],"parentResultIds":[]},"recv7l0Bo1F4my":{"id":"recv7l0Bo1F4my","type":"k","title":"实现高性能 USD 场景架构，满足大规模生产需求","owner":"左康波","dept":"TD部","period":"Q2","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P1","rating":"","assistants":"","objectiveIds":["recv7kYBkeg6Hk"],"parentResultIds":[]},"recv7l1lsnIe74":{"id":"recv7l1lsnIe74","type":"k","title":"打造自动化工具链，减少人工操作与错误率","owner":"左康波","dept":"TD部","period":"Q2","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P1","rating":"","assistants":"","objectiveIds":["recv7kYBkeg6Hk"],"parentResultIds":[]},"recv7l4cqAioSJ":{"id":"recv7l4cqAioSJ","type":"k","title":"确保流程架构可落地、可验收、可持续迭代","owner":"左康波","dept":"TD部","period":"Q2","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P2","rating":"","assistants":"","objectiveIds":["recv7kYBkeg6Hk"],"parentResultIds":[]},"recv7FIxevLkDm":{"id":"recv7FIxevLkDm","type":"k","title":"AI三维生产流程：在生产中嵌入一套 AI 协同制作流程说明与最佳实践，并在一个项目中得到验证，员工NPS大于30%","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"进行中","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"挑战","assistants":"","objectiveIds":["recv7FxOoXT1VI"],"parentResultIds":[]},"recv9KGDtycJq9":{"id":"recv9KGDtycJq9","type":"k","title":"【已合并】发布 AI Coding 规范 v1.0，完成≥5个真实开发案例（覆盖≥3类纯AI编程产品或工具）、可行性报告及团队分享","owner":"汐玥","dept":"研发部","period":"","status":"已中止","progress":"","start":"","end":"","shared":0,"children":[],"measure":"统一按主KR recvj5I089IwrP 的Q4衡量标准执行，不再单独计数。","baseline":"","dataSource":"","description":"2026-10-15根据用户指令合并为Q4草案。此状态仅表示重复条目停用，原交付要求均纳入主KR，未声明完成或取消。原E步骤及进度日志保留，并关联至主KR。\n原周期：Q2\n原所属目标：recv7FxOoXT1VI\n原关键结果：建立内部工具开发、部署、发布及 AI Coding 等工程化规范，形成统一研发模式。（纯 AI 编程开发 3 个类型产品或工具，输出 AI 编程可行报告）","priority":"P1","rating":"","assistants":"","objectiveIds":[],"parentResultIds":["recvj5I089IwrP"]},"recvcXanuqvsV8":{"id":"recvcXanuqvsV8","type":"k","title":"输出一份满足100%接入pipeline，消除80%现有人工备份操作环节的项目备份流程自动化改造方案，并获得评审会人员全员认可","owner":"张霞","dept":"数字资产部","period":"Q4","status":"进行中","progress":"38%","start":"2026-06-01T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"全面梳理当前项目备份及恢复环节的人工操作现状，对流程自动化改造的可行性分析，旨在消除80%的人工操作，并形成分阶段落地的改造实施方案，该方案须通过技术中心、制片中心以及项目组全体成员共同评审并达成认可。","baseline":"当前基本手动操作","dataSource":"现有项目数据备份恢复流程及数据管理台账","description":"","priority":"P0","rating":"挑战","assistants":"焦凡、左康波","objectiveIds":["recvcT26K44JRG"],"parentResultIds":[]},"recvd30fBNVSDU":{"id":"recvd30fBNVSDU","type":"k","title":"项目计划书提效50%以上，3个月完成所有既定任务","owner":"谭华兰","dept":"研发部","period":"Q4","status":"进行中","progress":"50%","start":"","end":"","shared":1,"children":[],"measure":"1、完成 1 套项目计划书专属 Agent 的搭建、调试及测试验证。\n2、完成项目计划书相关核心 Skills 的编写与优化，Skills 覆盖项目资料分析、研发内容梳理、技术创新点提炼、研发计划与里程碑编制、量化考核指标设计、文档结构及内容校验等核心环节；Skills 与 Agent 的联调验证，并根据实际项目编制反馈进行至少 1 轮优化。\n","baseline":"1、项目计划书专属 Agent：待建设；\n2、项目计划书相关 Skills：待建设","dataSource":"","description":"1、围绕研发活动加计扣除政策中对研发项目的要求，建设专属 Agent，将项目背景、研发内容、关键技术、创新点、技术路线、实施计划、验收指标等常见内容纳入标准化生成流程。通过典型项目测试，验证 Agent 对不同项目类型和编制要求的适配能力，并根据审核反馈持续修正提示词、工作流及输出规范。\n2、将项目计划书编制过程中可复用的经验和规范沉淀为标准化 Skills，降低对个人经验的依赖，提高不同项目之间的内容一致性与可复用性。Skills 建设不以数量作为验收依据，还需验证其在真实项目中的调用效果及输出质量。","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recvd2ZSlgqWUr"],"parentResultIds":[]},"recvd30Mg1Oup2":{"id":"recvd30Mg1Oup2","type":"k","title":"搭建知识产权类agent，完善skills描述，针对知识产权类文档工作增速提效","owner":"谭华兰","dept":"研发部","period":"Q4","status":"进行中","progress":"25%","start":"","end":"","shared":1,"children":[],"measure":"1、完成软著编写 Agent 建设，实现根据软件源代码自动生成代码流程图、思维导图，并自动完成除格式排版外的软著申报材料内容编写；单份软著材料内容编写耗时较现有人工处理基线降低 50% 以上。\n2、完成专利撰写 Agent 建设，形成可运行、可测试的工作流程；完成不少于2套核心 Agent Skills 的编写与完善，明确适用场景、输入材料、处理步骤、输出规范及质量校验要求；相关文档的平均初稿生成耗时较人工基线降低 30% 以上。\n3、使用分类 Agent 完成历史专利维护、软件著作权申请及专利申请相关需求的分类处理，覆盖上述 3 类业务场景。建立分类结果、实际业务处理结果及人工纠正记录，形成可持续优化的分类规则与案例库。","baseline":"1、当前尚未开始进行软著编写agent建设；\n2、专利撰写agent待建设；\n3、分类agent待建设","dataSource":"1、自动生成的软著申报材料、代码流程图及思维导图；\n2、过往专利撰写、审查意见答复案例；文档审核意见、修改记录以及版本对比结果；\n3、历史专利维护、软著申请及专利申请需求\n","description":"1、软著编写：以实际软件源代码为输入，验证 Agent 对代码结构、模块功能及业务逻辑的理解能力，并自动生成代码流程图、思维导图及软著申报所需的文字内容。内容覆盖率按照预先定义的软著材料必需内容清单进行统计；核心内容准确率根据软件名称、功能描述、模块划分、技术逻辑等关键项目的人工核验结果计算。格式排版不纳入自动编写范围，避免将格式调整耗时混入内容生成能力的评估。\n2、专利撰写 Agent 主要支持技术交底材料分析、技术方案梳理、权利要求书及说明书初稿生成；；Skills 应将实际业务经验转化为可复用的执行规范，并通过典型案例验证其稳定性。Agent 生成的专利文本属于辅助起草成果，涉及权利要求保护范围、法律判断及答复策略的内容仍需专业人员审核。\n3、利用分类 Agent 对过往知识产权需求进行归类，辅助识别需求类型、业务处理流程及对应材料要求。","priority":"P0","rating":"简单","assistants":"","objectiveIds":["recvd2ZSlgqWUr"],"parentResultIds":[]},"recvdxZVVxaDfv":{"id":"recvdxZVVxaDfv","type":"k","title":"KR2.保障Deadline农场渲染机器信息真实准确，确保盘点时准确率达90%以上","owner":"吴贺柏","dept":"数字资产部","period":"Q3","status":"进行中","progress":"10%","start":"2026-08-01T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"第二次盘点的信息比第一次盘点的信息机器准确率达90%","baseline":"没有准确数据","dataSource":"农场机器盘点表","description":"","priority":"P1","rating":"一般","assistants":"汐玥","objectiveIds":["recvdkuuvGnct1"],"parentResultIds":[]},"recvdJemcNuNT9":{"id":"recvdJemcNuNT9","type":"k","title":"跑通涵盖“剧本拆解-AI分镜-角色一致性生成-动态后期”的标准化AI漫剧Pipeline，并完成1次全流程测试。","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"已中止","progress":"","start":"2026-04-15T00:00:00.000+08:00","end":"2026-06-30T00:00:00.000+08:00","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recvcw4MIdus3G"],"parentResultIds":[]},"recvdJeoaQiTbd":{"id":"recvdJeoaQiTbd","type":"k","title":"确立稳固的AI漫剧产能，团队具备并行承接2-3部漫剧的能力，并将单部制作周期控制在15天以内。","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"已中止","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recvcw4MIdus3G"],"parentResultIds":[]},"recvdJeqdtJuq2":{"id":"recvdJeqdtJuq2","type":"k","title":"至少实现AI漫剧新产线的整体盈亏平衡，成功交付5部商业化项目。","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"已中止","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recvcw4MIdus3G"],"parentResultIds":[]},"recvdQ77I2yGsk":{"id":"recvdQ77I2yGsk","type":"k","title":"建立长期维护与迭代机制，每月小迭代、每季度大迭代","owner":"左康波","dept":"TD部","period":"Q2","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"","assistants":"","objectiveIds":["recv7kYBkeg6Hk"],"parentResultIds":[]},"recvfp9XOk8lBH":{"id":"recvfp9XOk8lBH","type":"k","title":"建立以产品价值为导向的技术项目管理流程，实现本年度技术成果在制作端的落地转化率不低于 85%","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"11%","start":"2026-01-01T00:00:00.000+08:00","end":"","shared":1,"children":[],"measure":"落地转化率＝本年度已完成落地转化的技术成果数 ÷ 本年度完成开发的技术成果总数 × 100%\n开发前未发现需求不成立，开发后才因此取消的项目，不能轻易从分母消失。\n\n统计对象：产品、复杂工具和简单工具\n一个产品按照一个单位，一套复杂工具按照一个单位，一个简单工具也是一个单位。\n\n时间范围：2026年度","baseline":"无历史数据","dataSource":"项目计划书，数据平台，点击率","description":"一项技术成果必须同时满足以下条件，才计为已落地转化：\n1. 通过项目验收，达到事先约定的功能、质量及适用的效果指标。\n2，在真实制作任务中使用，并留存使用记录。演示、培训和内部测试不算业务使用。\n3. 完成约定的观察期，由技术负责人和业务使用方共同确认：成果能够满足约定场景的使用要求，且没有阻碍使用的关键问题。\n各项成果不必统一证明 ROI。","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv9pfD96GgJq"],"parentResultIds":[]},"recvfpa2RzzaK4":{"id":"recvfpa2RzzaK4","type":"k","title":"第二季度，跑通OKR目标管理体系，全部项目采用OKR管理，获得技术负责人及技术项目负责人 NPS ≥ 50%的正向评价。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"","start":"2026-01-01T00:00:00.000+08:00","end":"2026-06-30T00:00:00.000+08:00","shared":1,"children":[],"measure":"技术负责人进行NPS的调研。","baseline":"0","dataSource":"问卷调研","description":"","priority":"P0","rating":"挑战","assistants":"郭为民、李文娟、罗德富、吴贺柏","objectiveIds":["recv9pfD96GgJq"],"parentResultIds":[]},"recvfpamNIhT1c":{"id":"recvfpamNIhT1c","type":"k","title":"制定一套技术中心绩效评定办法，获得其他中心负责人及中心内部技术负责人100%认同。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已中止","progress":"","start":"","end":"","shared":1,"children":[],"measure":"总经理/各中心负责人/技术中心负责人全员认同。\n输出一份绩效规则，登记在公司wiki，正式发布。","baseline":"0","dataSource":"问卷调研","description":"","priority":"","rating":"挑战","assistants":"","objectiveIds":["recv9pfD96GgJq"],"parentResultIds":[]},"recvfHKc9GkmJ9":{"id":"recvfHKc9GkmJ9","type":"k","title":"1.明确部门核心能力与职责，并通过评审人员的全部认可","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"等待中","progress":"0%","start":"2026-07-13T00:00:00.000+08:00","end":"2026-07-17T00:00:00.000+08:00","shared":1,"children":[],"measure":"明确评审人员，理清部门核心能力与职责边界，组织评审会，获得评审人一致认可","baseline":"公司正式发布：\n1.采购和制作数字资产，满足项目需求。\n2.维护数字资产库，确保规范存储和可追溯。\n3.协调项目组使用数字资产，提升复用率。\n4.提供资产使用报告，优化资产管理流程","dataSource":"评审会，评审人员认可率","description":"","priority":"P1","rating":"一般","assistants":"罗鑫","objectiveIds":["recveR94XjPqm8"],"parentResultIds":[]},"recvfHKuqyZexH":{"id":"recvfHKuqyZexH","type":"k","title":"2.2人均至少 1 项核心技能能力提升20% 并完成验收","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"等待中","progress":"0%","start":"2026-07-16T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"单项技能评分上升20%","baseline":"当前技能总评张霞：2.44，吴贺柏：3.13","dataSource":"部门岗位技能评价表（还未完善并获取认可）","description":"完善部门岗位技能评价表，按季度核查技能提升并判定分值","priority":"P1","rating":"一般","assistants":"罗鑫、张霞","objectiveIds":["recveR94XjPqm8"],"parentResultIds":[]},"recvg4AmoWFwqU":{"id":"recvg4AmoWFwqU","type":"k","title":"1.完成XR画质与引擎分析报告，输出最优选型建议，通过技术评测确定制作引擎与硬件配置，并通过相关评审人员的全票认可","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"已确认","progress":"0%","start":"2026-06-18T00:00:00.000+08:00","end":"2026-08-21T00:00:00.000+08:00","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P2","rating":"一般","assistants":"谷雨南","objectiveIds":["recvcu5C0TLiw4"],"parentResultIds":[]},"recvg4BbAtadpw":{"id":"recvg4BbAtadpw","type":"k","title":"2.建立符合公司的XR资产标准与制作流程，并通过评审会人员的全票认可","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"已确认","progress":"0%","start":"2026-08-23T00:00:00.000+08:00","end":"2026-09-24T00:00:00.000+08:00","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P2","rating":"挑战","assistants":"左康波、焦凡","objectiveIds":["recvcu5C0TLiw4"],"parentResultIds":[]},"recvgn5FDoGJGm":{"id":"recvgn5FDoGJGm","type":"k","title":"数据治理：完成核心岗位技能等级评定体系建设，制定岗位的标准能力矩阵，并实现 90% 制作人员的线上化定级与数据入库","owner":"金占凯","dept":"研发部","period":"Q3","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"线上定级且入库人数 ÷ 制作人员总数 ≥ 90%、核心岗位标准能力矩阵覆盖岗位数 = 岗位清单全量","baseline":"基线值填体系建立前的实测（如 0%，或现有线下评定人数）","dataSource":"定级平台（尚未规划好）","description":"","priority":"P0","rating":"挑战","assistants":"","objectiveIds":["recvg69MolYJlG"],"parentResultIds":[]},"recvgn5W117HOq":{"id":"recvgn5W117HOq","type":"k","title":"数据治理：完成 ShotGrid、Pipeline 与项目数据核心字段统一，建立不少于 15 项核心经营指标的实时数据看板，实现项目数据自动同步","owner":"金占凯","dept":"研发部","period":"Q3","status":"已中止","progress":"12%","start":"","end":"","shared":1,"children":[],"measure":"已统一核心字段数 ÷ 计划统一字段数 ≥ 95%、实时看板核心经营指标 ≥ 15 项、项目数据自动同步成功率 ≥ 95%","baseline":"基线值需先摸底当前字段统一进度、看板已有指标数","dataSource":"数据来源写 ShotGrid 字段配置、Pipeline 数据库、看板平台","description":"","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recvg69MolYJlG"],"parentResultIds":[]},"recvgn63DFI1ZK":{"id":"recvgn63DFI1ZK","type":"k","title":"数据应用：深度完成 SG（ShotGrid）智能化插件/流程升级，实现任务自动分发与风险自动预警，减少人工排程与跟单时间","owner":"金占凯","dept":"研发部","period":"Q3","status":"等待中","progress":"","start":"","end":"","shared":1,"children":[],"measure":"自动分发任务数 ÷ 应分发任务总数 ≥ 95%、风险预警覆盖全部在产项目","baseline":"当前人工排程任务占比、预警覆盖率（需摸底）","dataSource":"ShotGrid 任务记录、插件日志、人工排程工单","description":"","priority":"P1","rating":"挑战","assistants":"","objectiveIds":["recvg69MolYJlG"],"parentResultIds":[]},"recvgn6a7X2QpU":{"id":"recvgn6a7X2QpU","type":"k","title":"数据应用：基于新系统与新体系，实现项目平均交付周期缩短 ，且团队协作满意度评分提升至 90%","owner":"金占凯","dept":"研发部","period":"Q3","status":"已中止","progress":"","start":"","end":"","shared":1,"children":[],"measure":"项目平均交付周期较基线缩短 ≥ 20%、团队协作满意度评分 ≥ 90 分","baseline":"当前平均交付周期（天）与当前满意度评分（需问卷摸底）","dataSource":"项目计划 / 交付记录、满意度问卷平台","description":"","priority":"","rating":"挑战","assistants":"","objectiveIds":["recvg69MolYJlG"],"parentResultIds":[]},"recvgS55KZhT5f":{"id":"recvgS55KZhT5f","type":"k","title":"KR2.任务管理全流程耗时缩短 ≥ 80%，审核周期 ≤ 1 天","owner":"左康波","dept":"TD部","period":"Q3","status":"进行中","progress":"90%","start":"","end":"","shared":1,"children":[],"measure":"审核周期 = 任务提交审核的时间点 至 给出最终结论的时间点 的总时长。","baseline":"缺乏量化统计（当前通过人工口头询问评估）","dataSource":"即时通讯工具（微信）聊天记录及人工核对","description":"每个项目提交审核的时间，到反馈的时间差值","priority":"P0","rating":"简单","assistants":"","objectiveIds":["recvgQX4ONUJsM"],"parentResultIds":[]},"recvgS5f13nFtV":{"id":"recvgS5f13nFtV","type":"k","title":"KR3.落地至少25+条自动化预检输出规则，覆盖 100%交付场景，推动外包一次通过率提升至 90%","owner":"左康波","dept":"TD部","period":"Q3","status":"进行中","progress":"80%","start":"","end":"","shared":1,"children":[],"measure":"人工介入修改率 = 每次外包交付后被人工二次修改的次数 / 总交付次数。","baseline":"人工全检（无自动化预拦截手段）","dataSource":"人工全量复核记录及即时通讯工具（微信）反馈","description":"记录干预修改的次数","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recvgQX4ONUJsM"],"parentResultIds":[]},"recvgS622KuEuA":{"id":"recvgS622KuEuA","type":"k","title":"KR4.达成外包任务与文档信息传达准确率 ≥ 99%","owner":"左康波","dept":"TD部","period":"Q3","status":"进行中","progress":"100%","start":"","end":"","shared":1,"children":[],"measure":"信息传达准确率 = (任务总数 - 出现遗漏或歧义的次数) / 任务总数。 依托统一文档与SOP进行统计。","baseline":"人工统计 / 暂无量化数据","dataSource":"即时通讯工具（微信）人工统计及外包方反馈","description":"外包公司的任务，软件和分散的信息汇总到平台统一出口，统一的文档，标准的SOP，自动化工具辅助","priority":"P0","rating":"挑战","assistants":"","objectiveIds":["recvgQX4ONUJsM"],"parentResultIds":[]},"recvhu4AQOoEIc":{"id":"recvhu4AQOoEIc","type":"k","title":"年底业务部门对研发部的工作内容透明度及满意度提升至80%以上","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"","start":"","end":"","shared":1,"children":[],"measure":"各中心负责分/技术负责人的评定。\n知道的职能/全部职能，知道的事项/计划事项","baseline":"未统计","dataSource":"问卷调研","description":"","priority":"","rating":"挑战","assistants":"","objectiveIds":["recveRpX0opUiU"],"parentResultIds":[]},"recvhvYRUGq2vn":{"id":"recvhvYRUGq2vn","type":"k","title":"趋势研究报告认同度达到90%","owner":"郭为民","dept":"研发部","period":"Q4","status":"进行中","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"挑战","assistants":"","objectiveIds":["recveRpX0opUiU"],"parentResultIds":[]},"recvigf0s3yl6T":{"id":"recvigf0s3yl6T","type":"k","title":"KR1：懂业务 —— TD团队100%通过“懂业务”能力评估，每季度每人至少提出1条被业务/团队认可的优化建议，内部关键协作事项沟通认同率 ≥80%","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"35%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvemR38GeUfD"],"parentResultIds":[]},"recvigfgTlJ6e1":{"id":"recvigfgTlJ6e1","type":"k","title":"KR2：可信赖 —— 2026年末，业务部门对TD服务满意度 ≥80%，关键需求响应率100%，问题闭环率 ≥95%","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"15%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvemR38GeUfD"],"parentResultIds":[]},"recviVvM2o03QM":{"id":"recviVvM2o03QM","type":"k","title":"KR1.操作审计覆盖率 100%，制作文件传输覆盖率 ≥ 99.9%","owner":"左康波","dept":"TD部","period":"Q3","status":"进行中","progress":"85%","start":"","end":"","shared":1,"children":[],"measure":"操作审计与传输完整率 = 100% 记录成功数 / 100% 总操作及传输次数。 系统自动捕获异常与失败原因。","baseline":"未统计 / 0%","dataSource":"各分散工具本地日志（未实现云端/平台集中汇总）","description":"每个项目所有的操作接口都加审计日志记录，记录失败或者丢失文件原因的次数","priority":"P2","rating":"一般","assistants":"","objectiveIds":["recvgQX4ONUJsM"],"parentResultIds":[]},"recviYRijJrQ1q":{"id":"recviYRijJrQ1q","type":"k","title":"完成不少于 3 条核心生产流程的标准化梳理与数字化映射，并形成统一状态、字段与责任节点规范。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"","start":"2026-10-01T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"完成不少于 3 条核心生产流程的标准化梳理与数字化映射。每条流程均须通过相关业务责任人和数字化实施责任人的验收。\n形成统一的状态、字段与责任节点规范，并由上述责任人确认。\n本周期的验收范围为流程设计和规范成果。真实业务验证安排在后续阶段","baseline":"0","dataSource":"问卷调研，计划书","description":"每条流程必须满足以下全部条件，才能计入完成数量：\n明确流程的起点、终点、关键步骤和适用的关键异常分支。\n明确业务节点对应的数字对象、状态、字段和流转规则。\n明确关键节点的负责角色、交接对象和交接条件。\n解决影响执行或实施的关键分歧。\n取得相关责任人的确认，并保留验收记录。\n统一规范的验收条件\n统一规范必须满足以下全部条件：\n共用状态具有一致的含义和流转条件。\n共用字段具有一致的定义和填写规则。\n责任节点具有明确的职责和交接要求。\n存在业务差异时，记录差异原因和适用范围。","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv82MSFud2Jt"],"parentResultIds":[]},"recvj0M2Q4bl7D":{"id":"recvj0M2Q4bl7D","type":"k","title":"KR1.保障Deadline农场上公共渲染机的平均上线率达到95%","owner":"吴贺柏","dept":"数字资产部","period":"Q3","status":"等待中","progress":"20%","start":"2026-08-01T00:00:00.000+08:00","end":"2026-12-31T00:00:00.000+08:00","shared":1,"children":[],"measure":"每日农场公共渲染机在线率达到95%","baseline":"（未明确统计）低于50%","dataSource":"渲染农场监控平台","description":"","priority":"P1","rating":"简单","assistants":"","objectiveIds":["recvdkuuvGnct1"],"parentResultIds":[]},"recvj0W7ThvAWx":{"id":"recvj0W7ThvAWx","type":"k","title":"3.实现资产库2.0prp类资产40%的符合XR资产标准","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"已确认","progress":"0%","start":"2026-09-25T00:00:00.000+08:00","end":"2026-10-16T00:00:00.000+08:00","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P2","rating":"一般","assistants":"","objectiveIds":["recvcu5C0TLiw4"],"parentResultIds":[]},"recvj1bpg0EMdS":{"id":"recvj1bpg0EMdS","type":"k","title":"KR3：能落地 —— 同类制作项目TD参与率 ≥90%，使用率 ≥80%，项目重复性问题发生率 ≤20%","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"23%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvemR38GeUfD"],"parentResultIds":[]},"recvj4ydshz7K0":{"id":"recvj4ydshz7K0","type":"k","title":"完成 ShotGrid、启动器、Pipeline 与数据平台的关键数据接入，实现不少于 70% 核心制作行为可被自动追踪。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已确认","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv82MSFud2Jt"],"parentResultIds":[]},"recvj4yjxmC9sf":{"id":"recvj4yjxmC9sf","type":"k","title":"建立公司级生产数据治理机制，实现：\n 核心数据字段标准化覆盖率 ≥ 80% \n 核心生产数据准确率 ≥ 90% \n 关键经营指标自动生成率 ≥ 70%","owner":"罗鑫","dept":"TD部","period":"Q4","status":"进行中","progress":"","start":"","end":"","shared":1,"children":[],"measure":"核心数据是指：总经理、中心主任、费用部，PMO共同认定，且影响公司经营计划，影响公司管理决策的数据。","baseline":"","dataSource":"ShotGrid","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv82MSFud2Jt"],"parentResultIds":[]},"recvj4ynM6RTbX":{"id":"recvj4ynM6RTbX","type":"k","title":"建立统一知识资产体系，完成不少于 200 条核心生产知识的结构化沉淀，并实现月活使用率 ≥ 60%。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已中止","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"挑战","assistants":"","objectiveIds":["recv82MSFud2Jt"],"parentResultIds":[]},"recvj4yr0WFU6m":{"id":"recvj4yr0WFU6m","type":"k","title":"推动不少于 2 个核心业务部门完成数字化试点，并实现：\n 80% 项目状态在线更新 \n 70% 流程节点按标准执行 \n 月度经营分析基于系统数据开展","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已确认","progress":"","start":"","end":"","shared":1,"children":[],"measure":"费用部、PMO两部分技术负责人验收\n","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv82MSFud2Jt"],"parentResultIds":[]},"recvj5BaADqHT0":{"id":"recvj5BaADqHT0","type":"k","title":"建成 NEXUS 统一事件与遥测体系：覆盖5类核心指标、5个模块及≥25个关键事件，上报成功率≥95%","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":2,"children":["recvj5FQmeNVHt"],"measure":"范围：DAU/WAU、入口点击、跨系统跳转、任务访问、通知触达5类指标；入口聚合、认证、任务工作台、通知中心、首页5模块。\n计数：至少25个独立业务事件，以事件语义去重；同一事件的属性、重试或平台副本不另计。DAU/WAU按日/自然周内有效业务行为的去重用户计算，登录、后台心跳不计活跃。\n成功率＝正式环境接收并入库的有效事件数÷客户端应上报的有效业务事件数，≥95%；按event_id对账，不能仅以服务端收到数作分母。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2,Q3，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：事件字典与5类指标定义→正式接入→客户端应报/接收端入库对账→分组复算→验收。\n责任：执行R汐玥；O负责人郭为民/汐玥共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：按内部/外包/项目组分层；预期事件、丢失、重试、入库时间均须可追踪。现有14种代码定义和Local/Dev测试只作实现依据，不计25个生产事件或95%实绩。\n依据：原KR2/8及进度日志；GitLab MR !2、!18、!29及Issue #60。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n合并来源：recvj5FQmeNVHt；共享同一证据与结果，不重复计数。\n对账规则：无法重建完整应报分母时，不判定上报率达标。\n原O与Q4续期对应：recv7iQrsaD3ec→reczz28NY6PnuPQk,recv6JjOVeA89D→recv6JjOVeA89D","priority":"P1","rating":"一般","assistants":"郭为民、左康波","objectiveIds":["reczz28NY6PnuPQk","recv6JjOVeA89D"],"parentResultIds":[]},"recv6JwWSu2WeV":{"id":"recv6JwWSu2WeV","type":"k","title":"NEXUS 正式上线试点 NPS≥30分，有效样本≥20，关闭Top5高频问题中的≥4项","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"33%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":2,"children":["recvj5Ga4D4Ujc"],"measure":"问卷：正式上线后直接询问“你会向同事推荐NEXUS吗”（0—10分），有效答卷经正式反馈功能留存并关联遥测。\nNPS＝(9—10分答卷数－0—6分答卷数)÷有效答卷数×100，≥30分；7—8分计入分母。内部与外包合计有效样本≥20，均须有实际生产使用记录；同一用户在同一轮仅保留最终有效答卷。\n问题：按有效反馈用户数归并排序Top5，至少4项有修复上线、生产遥测复核及反馈人确认记录；并列以影响用户数、生产影响排序。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2/Q2,Q3，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：试点名单与轮次→正式使用/问卷遥测→有效性与去重→NPS复算→Top5归并/修复/回访。\n责任：执行R汐玥；O负责人汐玥/郭为民共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：NPS由直接答卷计算，不能由访问或活跃数据推断。内部/外包样本分别披露；两条原NPS统一为一个统计结果，不重复计样本。\n依据：原KR3/11及7/28—10/9日志；GitLab Issue #71；内测试问卷仅作字段参考。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n合并来源：recvj5Ga4D4Ujc；共享同一证据与结果，不重复计数。\n原O与Q4续期对应：recv6JjOVeA89D→recv6JjOVeA89D,recv7iQrsaD3ec→reczz28NY6PnuPQk","priority":"P1","rating":"一般","assistants":"郭为民、左康波","objectiveIds":["recv6JjOVeA89D","reczz28NY6PnuPQk"],"parentResultIds":[]},"recvj5F8My5zSX":{"id":"recvj5F8My5zSX","type":"k","title":"完成内部与外包各≥1个项目组正式试点，每组10—20人，周活跃率≥70%","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":1,"children":[],"measure":"人群：内部与外包各至少1组，每组10—20名真实生产用户，名单关联项目、用户类型和生效日期。\nWAU率＝当周发生有效生产行为的去重用户数÷当周应参与的有效试点用户数，各组分别≥70%。有效行为为入口打开、任务访问/处理、跨系统跳转、通知后续操作；仅登录、心跳不计。\n周期：正式上线后连续2个完整自然周，逐组逐周计算；入离组按生效日保留记录，测试/机器人账号排除，缺测单列。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：确定内外部项目组和联系人→名单/权限→正式上线→分组周活遥测→生产任务反馈与验收。\n责任：执行R汐玥；O负责人汐玥共同核对；口径技术评审A郭为民；中心验收A罗鑫、提交R郭为民。\n说明：现有5人导航内测属于前置验证，不代替本KR的内外部正式试点。试点业务联系人由汐玥按项目组落实并登记，当前知识库未提供已确认名单。\n依据：原KR4进度日志；GitLab Issue #16、#72；ShotGrid Task107773、107798。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n原O与Q4续期对应：recv6JjOVeA89D→recv6JjOVeA89D","priority":"P1","rating":"一般","assistants":"郭为民","objectiveIds":["recv6JjOVeA89D"],"parentResultIds":[]},"recvj5FcgVYMba":{"id":"recvj5FcgVYMba","type":"k","title":"迁移旧 Launcher 核心生产场景：高频入口覆盖≥80%，高频操作可在NEXUS完成≥60%","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":1,"children":[],"measure":"分母：列出旧Launcher候选入口/操作，结合正式上线后至少2周的使用遥测及业务重要性确认高频清单；按独立场景数计，不按站点总数或点击量加权。\n入口覆盖率＝已迁移且正式环境实际打开成功的高频入口数÷确认的高频入口总数，≥80%。\n操作覆盖率＝在NEXUS发起并完成约定业务终点的高频操作数÷确认的高频操作总数，≥60%；外部系统跳转须有完成回执，仅打开网页不算业务完成。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：旧入口/操作盘点→上线后遥测识别高频→O负责人确认清单→生产操作对照→覆盖率复算。\n责任：执行R汐玥；O负责人汐玥共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：正式上线前的盘点只作候选；未接入遥测的旧场景列为缺测，不得凭119个导航站点推算80%/60%。正式上线前须明确旧Launcher/目标系统的数据接入方式。\n依据：原KR5及7/28日志；GitLab Issue #9、#75；旧Launcher任务台账。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n原O与Q4续期对应：recv6JjOVeA89D→recv6JjOVeA89D","priority":"P1","rating":"一般","assistants":"郭为民、左康波","objectiveIds":["recv6JjOVeA89D"],"parentResultIds":[]},"recvj5FfQFj3Gj":{"id":"recvj5FfQFj3Gj","type":"k","title":"【已合并】NEXUS 核心路径≤3步且成功率≥90%；页面加载P95≤3秒、入口成功率≥95%、关键API错误率≤1%","owner":"汐玥","dept":"研发部","period":"","status":"已中止","progress":"","start":"","end":"","shared":0,"children":[],"measure":"统一按主KR recvj5FhTaOWSW 的Q4衡量标准执行，不再单独计数。","baseline":"","dataSource":"","description":"2026-10-15根据用户指令合并为Q4草案。此状态仅表示重复条目停用，原交付要求均纳入主KR，未声明完成或取消。原E步骤及进度日志保留，并关联至主KR。\n原周期：Q2\n原所属目标：recv6JjOVeA89D\n原关键结果：满足生产环境部署要求，具备稳定、可靠、可持续运营的统一入口能力。（核心路径 ≤ 3 步，成功率 ≥ 90%）","priority":"P1","rating":"一般","assistants":"","objectiveIds":[],"parentResultIds":["recvj5FhTaOWSW"]},"recvj5FhTaOWSW":{"id":"recvj5FhTaOWSW","type":"k","title":"NEXUS 核心路径≤3步且成功率≥90%；页面加载P95≤3秒、入口成功率≥95%、关键API错误率≤1%","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":1,"children":["recvj5FfQFj3Gj"],"measure":"路径：首页→入口→目标系统；首页→任务工作台→制作任务；通知→关联任务/系统。步数按登录完成后的主动操作计，滚动/等待不计，额外确认须计；逐路径≤3步且生产任务成功率≥90%。\n性能：入口聚合、任务工作台、通知中心、首页，从导航开始到主要内容可交互的有效加载P95≤3秒。入口成功率＝目标达到可用状态的次数÷有效打开尝试数，≥95%。\nAPI错误率＝5xx、超时及未捕获服务端异常请求数÷确认的关键API有效请求数，≤1%；重试分别记请求并关联原操作。仅使用正式上线后端到端遥测，按页面/路径/平台披露样本。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：路径/页面/API清单与成功终点→正式链路埋点→生产遥测采集→分项/分路径复算→失败归因与验收。\n责任：执行R汐玥；O负责人汐玥共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：鉴权拒绝/业务校验失败单列，不作为正常成功，也不混入服务端错误率；失败和超时不得从尝试分母剔除。计时统一客户端单调时钟，跨服务链路关联同一操作。局部API压测或本机验收不计生产实绩。\n依据：原KR6/7进度日志；Codex《设计并加入站点管理界面》；GitLab Issue #63及MR !18、!29。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n合并来源：recvj5FfQFj3Gj；共享同一证据与结果，不重复计数。\n原O与Q4续期对应：recv6JjOVeA89D→recv6JjOVeA89D","priority":"P1","rating":"一般","assistants":"郭为民、左康波","objectiveIds":["recv6JjOVeA89D"],"parentResultIds":[]},"recvj5FQmeNVHt":{"id":"recvj5FQmeNVHt","type":"k","title":"【已合并】建成 NEXUS 统一事件与遥测体系：覆盖5类核心指标、5个模块及≥25个关键事件，上报成功率≥95%","owner":"汐玥","dept":"研发部","period":"","status":"已中止","progress":"","start":"","end":"","shared":0,"children":[],"measure":"统一按主KR recvj5BaADqHT0 的Q4衡量标准执行，不再单独计数。","baseline":"","dataSource":"","description":"2026-10-15根据用户指令合并为Q4草案。此状态仅表示重复条目停用，原交付要求均纳入主KR，未声明完成或取消。原E步骤及进度日志保留，并关联至主KR。\n原周期：Q2,Q3\n原所属目标：recv7iQrsaD3ec,recv6JjOVeA89D\n原关键结果：数据供给：完成不少于 25 个NEXUS关键行为事件埋点，覆盖入口聚合、用户认证、任务工作台、通知中心、首页 5 个核心模块，事件上报成功率 ≥ 95%","priority":"P1","rating":"一般","assistants":"","objectiveIds":[],"parentResultIds":["recvj5BaADqHT0"]},"recvj5FSyPqRvJ":{"id":"recvj5FSyPqRvJ","type":"k","title":"上线5类生产数据看板，数据延迟≤24小时，支持项目组、用户类型和模块筛选","owner":"汐玥","dept":"研发部","period":"Q4","status":"等待中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":2,"children":[],"measure":"看板：用户活跃、入口使用、跨系统跳转、任务工作台使用、通知触达/点击，共5类，以业务用途计数，页面复制不另计。\n来源：全部目标数值来自正式上线后遥测；每类保留指标定义、查询和原始事件关联，按项目组、内部/外包用户类型、模块筛选。\n延迟＝事件发生至看板可查询的时间，在统计窗口内≤24小时；迟到/未入库事件单列。逐类核对源事件、筛选结果及更新时间，不以接收时间或mock演示代替全链路延迟。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2,Q3，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：5类指标和筛选清单→正式数据接入→源事件/看板对照→延迟遥测→逐类验收。\n责任：执行R汐玥；O负责人郭为民/汐玥共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：Lite聚合/趋势和导航分析可作局部实现依据；5类生产看板及数据新鲜度尚待正式上线遥测验收。\n依据：原KR9及7/28日志；GitLab Lite/导航分析；NEXUS项目进度评估及视觉演进文档。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n原O与Q4续期对应：recv7iQrsaD3ec→reczz28NY6PnuPQk,recv6JjOVeA89D→recv6JjOVeA89D","priority":"P1","rating":"简单","assistants":"郭为民、左康波","objectiveIds":["reczz28NY6PnuPQk","recv6JjOVeA89D"],"parentResultIds":[]},"recvj5G3MOsGPZ":{"id":"recvj5G3MOsGPZ","type":"k","title":"基于正式运行遥测完成≥4次独立产品优化，留存上线前后同口径结果","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":2,"children":[],"measure":"每次须有问题假设、正式上线后采集的改动前行为证据、方案、变更版本/上线时间、上线后同口径指标和结论。\n计数：至少4个独立问题闭环；同一问题同批上线且无法独立判断效果的改动按1次，纯代码整理、无数据的迭代或单纯Bug修复不计。\n改动前后均采用正式环境同人群/同定义的完整观察窗口，留存样本差异及不确定性；通过优化验收并有发布/结果关联遥测后计数，效果未改善须如实记录，不另加正向增长阈值。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2,Q3，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：生产遥测发现问题→登记假设/前值→方案上线→同口径后值→验收登记与4次汇总。\n责任：执行R汐玥；O负责人郭为民/汐玥共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：导航零结果率、搜索/推荐点击率可作候选指标；现有功能发布和反馈入口不自动计为优化闭环。\n依据：原KR10及7/28、10/9日志；Codex导航分析会话；GitLab Issue #69。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n原O与Q4续期对应：recv7iQrsaD3ec→reczz28NY6PnuPQk,recv6JjOVeA89D→recv6JjOVeA89D","priority":"P1","rating":"一般","assistants":"郭为民、左康波","objectiveIds":["reczz28NY6PnuPQk","recv6JjOVeA89D"],"parentResultIds":[]},"recvj5Ga4D4Ujc":{"id":"recvj5Ga4D4Ujc","type":"k","title":"【已合并】NEXUS 正式上线试点 NPS≥30分，有效样本≥20，关闭Top5高频问题中的≥4项","owner":"汐玥","dept":"研发部","period":"","status":"已中止","progress":"","start":"","end":"","shared":0,"children":[],"measure":"统一按主KR recv6JwWSu2WeV 的Q4衡量标准执行，不再单独计数。","baseline":"","dataSource":"","description":"2026-10-15根据用户指令合并为Q4草案。此状态仅表示重复条目停用，原交付要求均纳入主KR，未声明完成或取消。原E步骤及进度日志保留，并关联至主KR。\n原周期：Q2,Q3\n原所属目标：recv7iQrsaD3ec,recv6JjOVeA89D\n原关键结果：NEXUS 试点用户（Launcher 3.0 迁移）NPS ≥ 30。口径：问卷题「你会向同事推荐 NEXUS 吗」（0-10 分），推荐者（9-10 分）占比 − 贬损者（0-6 分）占比。配套要求：完成有效反馈闭环，内部与外包试点样本 ≥ 20，关闭 Top 5 高频问题中的 ≥ 4 个。","priority":"P1","rating":"一般","assistants":"","objectiveIds":[],"parentResultIds":["recv6JwWSu2WeV"]},"recvj5GU1MNgZD":{"id":"recvj5GU1MNgZD","type":"k","title":"发布内部应用轻量设计规范v1.0（≥8类），NEXUS MVP符合率≥90%，完成插件与Runtime基础能力验证","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"0%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":1,"children":[],"measure":"规范候选覆盖颜色、字体、间距、圆角、按钮、表单、导航、卡片、弹窗、通知、状态反馈11类，按独立规范类别计数，至少8类形成可执行条目。\n符合率＝正式上线MVP中完全符合的适用检查项数÷全部适用检查项数，≥90%；检查项按页面/组件×规则登记，部分符合计未符合，N/A列明理由。\n数值仅依据正式上线后的规范发布与逐项验收记录关联遥测统计；原始规范、走查证据保留。插件安装/启停/升级/回退及Runtime能力各留实际版本与业务验证记录，不以访问次数推定规范符合。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：规范条目与MVP适用清单→正式发布→页面/组件走查→验收记录接入遥测→符合率复算/平台验证。\n责任：执行R汐玥；O负责人刘赤坚共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：8类是最低数量，11类是候选目录；采用率分母为适用检查项，不是类别数。Tidal VI和旧PySide6规范仅作参考，不能直接当作本规范v1.0。\n依据：原KR12及7/28日志；Tidal VI1.4.4；插件规范；技术中心RACI。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n原O与Q4续期对应：recv7FxOoXT1VI→reczz28NY6PnwmlN","priority":"P1","rating":"一般","assistants":"郭为民、刘赤坚、左康波","objectiveIds":["reczz28NY6PnwmlN"],"parentResultIds":[]},"recvj5HQoa6rNr":{"id":"recvj5HQoa6rNr","type":"k","title":"统一客户端交付与模板复用：覆盖5环节、≥3个内部应用场景；安装≥90%、首启≥99%、更新≥95%、失败回滚≥95%","owner":"汐玥","dept":"研发部","period":"Q4","status":"等待中","progress":"25%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":1,"children":["recvj5HUotE7rC","recvj5HXiav5F6"],"measure":"交付：安装、配置、自动更新、版本回滚、日志采集5环节均有流程及版本；同一模板在≥3个独立内部业务应用场景正式复用，同应用重复部署或仅换环境不另计。\n安装率＝首次安装完整成功实例数÷首次安装有效实例数，≥90%；首启率＝首次启动可登录并进入首页的实例数÷首次启动有效实例数，≥99%。\n更新率＝自动更新到目标版本且可用的次数÷有效自动更新尝试数，≥95%；回滚率＝恢复上一可用版本的次数÷生产故障中符合条件且应回滚的次数，≥95%。全部采用正式上线后交付遥测，按实例/操作去重并按平台/版本披露。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：平台/流程/模板清单→正式制品发布→安装器与客户端全链路遥测→3场景正式使用→成功率对账及验收。\n责任：执行R汐玥；O负责人刘赤坚共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：首次失败后重试不能改写首次结果；更新重试关联同一操作。安装器/外部监督端须记录安装和首启失败，避免只收到成功端事件；未收到结果须保留缺测并披露。无生产回滚样本为未可计算，演练不计实际成功率。配置/日志流程和模板质量保留验收材料并关联正式遥测；Mac单机候选、Web部署和3个示例插件不能直接计入本KR。\n依据：原KR13/14/15日志；Codex Desktop/Proxy本机验收；GitLab Issue #64、#67、#68；ShotGrid Task107794—107799。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n合并来源：recvj5HUotE7rC,recvj5HXiav5F6；共享同一证据与结果，不重复计数。\n统计规则：有效尝试中失败、超时或缺失终态均不得从分母剔除；缺失终态按未成功单列。无法确认应执行的安装/更新/回滚总量时，不判定成功率达标。\n原O与Q4续期对应：recv7FxOoXT1VI→reczz28NY6PnwmlN","priority":"P1","rating":"一般","assistants":"郭为民、刘赤坚、左康波","objectiveIds":["reczz28NY6PnwmlN"],"parentResultIds":[]},"recvj5HUotE7rC":{"id":"recvj5HUotE7rC","type":"k","title":"【已合并】统一客户端交付与模板复用：覆盖5环节、≥3个内部应用场景；安装≥90%、首启≥99%、更新≥95%、失败回滚≥95%","owner":"汐玥","dept":"研发部","period":"","status":"已中止","progress":"","start":"","end":"","shared":0,"children":[],"measure":"统一按主KR recvj5HQoa6rNr 的Q4衡量标准执行，不再单独计数。","baseline":"","dataSource":"","description":"2026-10-15根据用户指令合并为Q4草案。此状态仅表示重复条目停用，原交付要求均纳入主KR，未声明完成或取消。原E步骤及进度日志保留，并关联至主KR。\n原周期：Q2\n原所属目标：recv7FxOoXT1VI\n原关键结果：AI编程：应用首次安装成功率 ≥ 90%，首次启动成功率 ≥ 99%，自动更新成功率 ≥ 95%，失败回滚成功率 ≥ 95%","priority":"P1","rating":"一般","assistants":"","objectiveIds":[],"parentResultIds":["recvj5HQoa6rNr"]},"recvj5HXiav5F6":{"id":"recvj5HXiav5F6","type":"k","title":"【已合并】统一客户端交付与模板复用：覆盖5环节、≥3个内部应用场景；安装≥90%、首启≥99%、更新≥95%、失败回滚≥95%","owner":"汐玥","dept":"研发部","period":"","status":"已中止","progress":"","start":"","end":"","shared":0,"children":[],"measure":"统一按主KR recvj5HQoa6rNr 的Q4衡量标准执行，不再单独计数。","baseline":"","dataSource":"","description":"2026-10-15根据用户指令合并为Q4草案。此状态仅表示重复条目停用，原交付要求均纳入主KR，未声明完成或取消。原E步骤及进度日志保留，并关联至主KR。\n原周期：Q2\n原所属目标：recv7FxOoXT1VI\n原关键结果：输出可复用的内部工具工程化交付体系，支撑后续内部工具快速建设与持续演进。（输出安装与部署模板，并在至少 3 个内部应用场景中完成试点验证）","priority":"P1","rating":"一般","assistants":"","objectiveIds":[],"parentResultIds":["recvj5HQoa6rNr"]},"recvj5I089IwrP":{"id":"recvj5I089IwrP","type":"k","title":"发布 AI Coding 规范 v1.0，完成≥5个真实开发案例（覆盖≥3类纯AI编程产品或工具）、可行性报告及团队分享","owner":"汐玥","dept":"研发部","period":"Q4","status":"进行中","progress":"70%","start":"2026-10-15T00:00:00.000+08:00","end":"2026-12-31T23:59:59.000+08:00","shared":1,"children":["recv9KGDtycJq9"],"measure":"交付：规范覆盖测试生成、安全边界、人工Review、禁用场景及团队分享；至少5个独立真实需求案例，其中纯AI编程产品或工具覆盖至少3类，并形成可行性报告。\n计数：按需求/产品类型去重；纯AI子集的功能实现代码由AI生成，人工需求、提示、审查和验收可参与，手写功能代码须披露且不计纯AI子集。\n依据：正式上线后的发布、实际使用及案例验收记录关联遥测；每案可追溯需求、MR、Review、测试、版本和人工介入，分享另留材料与参与记录。","baseline":"","dataSource":"","description":"Q4口径草案｜计划2026-10-15—12-31；原周期Q2，未完成部分顺延，历史日志保留。\n数据口径：仅计正式上线后正式环境遥测及其可追溯发布/使用/验收记录；开发、测试、演练、mock和机器人流量排除。时区UTC+8，运行指标按上线后连续2个完整自然周统计并保留Q4累计；不足窗口或无有效分母记“样本不足/未可计算”，不记0%或100%。正式上线日以生产发布记录为准；上线时间及最低必要样本未满足时，不推断达标。\n采集：规范与案例清单→开发过程记录→正式发布/使用遥测→逐案验收与去重→报告与团队分享。\n责任：执行R汐玥；O负责人刘赤坚共同核对；口径技术评审A郭为民；架构咨询C左康波；中心验收A罗鑫、提交R郭为民。\n说明：案例可来自内部真实业务项目，不限NEXUS；原日志自报5/7例仅作候选，接入正式上线证据后再计数。纯AI子集与5例共用案例时不重复声称独立成果。\n依据：原KR1/16及7/28—10/8进度日志；SiYuan月报20261009143026-zjxq9kp；NEXUS ADR。\n责任依据：技术中心《中心关键角色职能分工与RACI矩阵》及NEXUS《调研及评审会名单》；本次为用户授权修订的Q4草案，未代表O负责人评审或中心验收。\n合并来源：recv9KGDtycJq9；共享同一证据与结果，不重复计数。\n原O与Q4续期对应：recv7FxOoXT1VI→reczz28NY6PnwmlN","priority":"P1","rating":"一般","assistants":"郭为民、刘赤坚、左康波","objectiveIds":["reczz28NY6PnwmlN"],"parentResultIds":[]},"recvjoBcb9NtEP":{"id":"recvjoBcb9NtEP","type":"k","title":"完成乐园典型项目场景 的数据清洗与标注，建立包含相机参数、深度信息的“立体视觉静态知识库”","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recve1ijnmuY3K"],"parentResultIds":[]},"recvjoBVihc1zf":{"id":"recvjoBVihc1zf","type":"k","title":"跑通 “单眼渲染+AI二转三” 技术路径，测验 鱼眼及特殊画幅 下的AI深度估算效果达成率，输出 1个 完整的AI辅助立体化测试短片","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recve1ijnmuY3K"],"parentResultIds":[]},"recvjoEodbnhvO":{"id":"recvjoEodbnhvO","type":"k","title":"组织技术评审会，验证AI生成内容的立体舒适度与安全性，输出《AI立体化生产技术验证报告》，明确AI在当前工作流中可替代 率","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recve1ijnmuY3K"],"parentResultIds":[]},"recvjzqt8pQxWK":{"id":"recvjzqt8pQxWK","type":"k","title":"AI流程：跑通标准化AI视频生产制作Pipeline。","owner":"刘赤坚","dept":"TD部","period":"Q3","status":"待评定","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recvj5iWXSYSNp"],"parentResultIds":[]},"recvjzqMnGqYEw":{"id":"recvjzqMnGqYEw","type":"k","title":"AI pipeline：开发公司内部的AIGC平台，满足公司数据安全、费用结算、用户体验，且相关人员满意度达到90分。","owner":"刘赤坚","dept":"TD部","period":"Q3","status":"进行中","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P0","rating":"挑战","assistants":"","objectiveIds":["recvj5iWXSYSNp"],"parentResultIds":[]},"recvjXTWgS2rD2":{"id":"recvjXTWgS2rD2","type":"k","title":"AI视频生产：15名跨职能核心骨干的“实战认证”","owner":"刘赤坚","dept":"TD部","period":"Q4","status":"待评定","progress":"100%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P0","rating":"挑战","assistants":"","objectiveIds":["recv7FxOoXT1VI"],"parentResultIds":[]},"recvk1YqV0xuiW":{"id":"recvk1YqV0xuiW","type":"k","title":"AI视频生成：覆盖项目30%的产量，项目中直接使用ai视频来生产。","owner":"刘赤坚","dept":"TD部","period":"Q3","status":"进行中","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P1","rating":"一般","assistants":"","objectiveIds":["recvj5iWXSYSNp"],"parentResultIds":[]},"recvk31Ccrg1qx":{"id":"recvk31Ccrg1qx","type":"k","title":"完成技术中心核心流程与数据标准统一，覆盖不少于 4 个关键业务场景。","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已确认","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv6zjlY0HiVp"],"parentResultIds":[]},"recvk31QFztnBN":{"id":"recvk31QFztnBN","type":"k","title":"建立技术中心统一运营可视化机制，实现核心技术运营指标周级可观测","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已确认","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"0","dataSource":"ShotGrid，数据平台，Gitlab","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv6zjlY0HiVp"],"parentResultIds":[]},"recvk3247pXpkf":{"id":"recvk3247pXpkf","type":"k","title":"完成至少 2 个智能化或自动化生产场景落地","owner":"罗鑫","dept":"TD部","period":"Q4","status":"已确认","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"0","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv6zjlY0HiVp"],"parentResultIds":[]},"recvk41HJZxNsw":{"id":"recvk41HJZxNsw","type":"k","title":"数据采集：完成日志中台部署，接入 Launcher 和 ShotGrid 核心日志，做好 20 个关键行为埋点（准确率 99%）","owner":"郭为民","dept":"研发部","period":"Q3","status":"进行中","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv7iQrsaD3ec"],"parentResultIds":[]},"recvk41RbTBHBt":{"id":"recvk41RbTBHBt","type":"k","title":"数据应用：覆盖公司80%的故障类型、故障通知。","owner":"郭为民","dept":"研发部","period":"Q3","status":"已确认","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv7iQrsaD3ec"],"parentResultIds":[]},"recvk42vkQosHe":{"id":"recvk42vkQosHe","type":"k","title":"数据应用：实现5条业务的全生命周期的行为分析。","owner":"郭为民","dept":"研发部","period":"Q3","status":"进行中","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"5 条业务全生命周期行为分析体系建成，每条业务可追溯从发起到交付的完整行为路径，支撑至少 5 个数据驱动的业务决策落地","baseline":"当前暂无具体完成的指标，无参考","dataSource":"日志系统","description":"1、5 条业务的全链路行为地图\n2、配套的分析看板与月度报告模板\n3、基于分析发现的优化建议清单","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv7iQrsaD3ec"],"parentResultIds":[]},"recvme2ZxL5af2":{"id":"recvme2ZxL5af2","type":"k","title":"KR1：归纳老旧项目相机相关资产","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvmdZyYuxDcG"],"parentResultIds":[]},"recvme34WGCqgh":{"id":"recvme34WGCqgh","type":"k","title":"KR2：通过开发相机管理平台，将现有相机相关资产整理归档","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvmdZyYuxDcG"],"parentResultIds":[]},"recvme4C2E1a5U":{"id":"recvme4C2E1a5U","type":"k","title":"KR3：建立后续相机相关资产制作规范","owner":"罗德富","dept":"相机部","period":"Q4","status":"待讨论","progress":"","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvmdZyYuxDcG"],"parentResultIds":[]},"recvnrxbAYgfni":{"id":"recvnrxbAYgfni","type":"k","title":"（量化通道）打通资产库使用数据分析通道，完成最少三项数据指标可视化，其中必须包含资产复用次数","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"进行中","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"最少三项关键指标在可视化看板展示","baseline":"未形成指标看板","dataSource":"公司可视化看板平台","description":"","priority":"P0","rating":"简单","assistants":"","objectiveIds":["recvnrelF1TIsu"],"parentResultIds":[]},"recvnrxctw7YDR":{"id":"recvnrxctw7YDR","type":"k","title":"（拓宽范围）升级扩充资产库，达成全环节可复用资产覆盖率100%","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"进行中","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"资产库资产类型覆盖公司全部生成环节（美术->合成）","baseline":"模型资产，特效资产","dataSource":"资产库","description":"","priority":"P0","rating":"挑战","assistants":"","objectiveIds":["recvnrelF1TIsu"],"parentResultIds":[]},"recvnrxzAYJ4cu":{"id":"recvnrxzAYJ4cu","type":"k","title":"（新旧兼容）资产库1.0全量转存到资产库2.0，解决新旧版本兼容问题","owner":"吴贺柏","dept":"数字资产部","period":"Q4","status":"已确认","progress":"0%","start":"","end":"","shared":1,"children":[],"measure":"资产库1.0全量转为2.0标准","baseline":"资产库12600个资产还未转导2.0","dataSource":"资产库","description":"","priority":"P1","rating":"挑战","assistants":"","objectiveIds":["recvnrelF1TIsu"],"parentResultIds":[]},"recvo1jJ9j6QGo":{"id":"recvo1jJ9j6QGo","type":"k","title":"KR6：每月100%发布《农场机器运营月报》，每季度100%完成调度沙盘演练，推动机器成本分摊规则100%落地执行，支撑资源流转效率提升≥20%","owner":"李文娟","dept":"TD部","period":"Q3","status":"进行中","progress":"55%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvdkuuvGnct1"],"parentResultIds":[]},"recvo1jLEt6fQY":{"id":"recvo1jLEt6fQY","type":"k","title":"KR4.项目按紧急度与资源占用动态调配，关键任务按时完成率从85%→≥95%","owner":"李文娟","dept":"TD部","period":"Q3","status":"进行中","progress":"70%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvdkuuvGnct1"],"parentResultIds":[]},"recvoyAwWpTxCo":{"id":"recvoyAwWpTxCo","type":"k","title":"KR1（渲染管线）：建成统一渲染管线标准并全面落地，标准提交入口覆盖率 ≥ 95%，关键渲染记录率达 90% 以上","owner":"焦凡","dept":"TD部","period":"Q3","status":"进行中","progress":"75%","start":"","end":"","shared":1,"children":[],"measure":"标准提交入口覆盖率 ≥95%：分子：统计周期内渲染单记录的job；分母：内外农场发布的job；公式 =  分子/分母 × 100%  。关键渲染记录率达>90%，公式 = （1结果+2结果+3结果+4结果）/4 。从四个维度来计算，算平均值。1.传输报错率，分子：传输fail的任务，分母：总传输任务 公式=1-（分子/分母× 100%） 2. 渲染信息输出报错率，分子：渲染输出修复工程数/渲染输出总数 公式=1-（分子/分母× 100%）。3. 需求解答率，需求未解答数/需求总数，公式= 分子/分母 × 100%， 4. API连通失败率 分子：渲染单中无uuid的渲染单 分母：总渲染单数，公式= 分子/分母 × 100% ","baseline":"0%（当前全部为手动创建渲染单）","dataSource":"渲染农场数据库，内外农场数据库\n","description":"统一提交入口，登记项目渲染单。dbg备注说明，方便总结处理","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv7FTbVBjzwl"],"parentResultIds":[]},"recvoyBbZgy448":{"id":"recvoyBbZgy448","type":"k","title":"KR2（合成管线）：实现合成管线与流程 2.0 深度集成，全流程标准数据接口覆盖率 ≥ 95%","owner":"焦凡","dept":"TD部","period":"Q3","status":"进行中","progress":"21%","start":"","end":"","shared":1,"children":[],"measure":"合成工程中通过标准加载引用的3维素材条目/合成工程引用3维素材条目总数≥95%，经标准发布接口发布的任务数/shotgrid合成任务总数≥95%","baseline":"0%","dataSource":"shotgrid，发布工程","description":"","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv7FTbVBjzwl"],"parentResultIds":[]},"recvoFhqhZLS6R":{"id":"recvoFhqhZLS6R","type":"k","title":"KR3（cfx_drive任务新增）：完成 cfx_drive 任务在流程 2.0 中的落地，合规数据流转率 ≥ 95%","owner":"焦凡","dept":"TD部","period":"Q3","status":"等待中","progress":"84%","start":"","end":"","shared":1,"children":[],"measure":"（cfx_drive发布文件版本总数-工程发布问题打回数）/版本总数","baseline":"未统计","dataSource":"shotgrid","description":"","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv7FTbVBjzwl"],"parentResultIds":[]},"recvoFisksifTZ":{"id":"recvoFisksifTZ","type":"k","title":"KR4（prv管线维护）：建立 prv 管线常态化跟踪机制，服务可用率 ≥ 99.5%，故障平均恢复时间（MTTR）≤ 30 分钟","owner":"焦凡","dept":"TD部","period":"Q3","status":"进行中","progress":"95%","start":"","end":"","shared":1,"children":[],"measure":"故障dbg任务关联prv发布数-prv发布总数*100%\u003c0.05%,故障dbg任务处理平均时间低于30分钟","baseline":"未统计","dataSource":"shotgrid","description":"","priority":"P0","rating":"一般","assistants":"","objectiveIds":["recv7FTbVBjzwl"],"parentResultIds":[]},"recvqoFsr45qjQ":{"id":"recvqoFsr45qjQ","type":"k","title":"KR3.上线设备可视化看板，实现100%实时监控（5分钟刷新，延迟\u003c10秒）","owner":"李文娟","dept":"TD部","period":"Q3","status":"进行中","progress":"58%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recvdkuuvGnct1"],"parentResultIds":[]},"recvqoK03QkZtb":{"id":"recvqoK03QkZtb","type":"k","title":"KR3：开发1个“智能辅助工具”，帮制作团队自动发现并修复低级错误（比如命名不规范、文件缺失、格式错误）","owner":"李文娟","dept":"TD部","period":"Q4","status":"等待中","progress":"5%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"P2","rating":"一般","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recvqoK3DZPbDh":{"id":"recvqoK3DZPbDh","type":"k","title":"KR4.工具的触达监管 —— 工具使用率与开发成本做到同频，把维护+开发的重点80%以上放到排名靠前的50%的重点工具内 ","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"54%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"recvqoK6BHNFD6":{"id":"recvqoK6BHNFD6","type":"k","title":"kR5.网页使用监管 —— 资产库、搜索、技术文档等常用网页体验升级维护，将50%以上开发工作投入到排名前50%的客户端","owner":"李文娟","dept":"TD部","period":"Q4","status":"进行中","progress":"15%","start":"","end":"","shared":1,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":["recv6MtB89rNKj"],"parentResultIds":[]},"reczz28NzugLmUEj":{"id":"reczz28NzugLmUEj","type":"k","title":"未填写关键结果","owner":"","dept":"","period":"","status":"","progress":"21%","start":"","end":"","shared":0,"children":[],"measure":"","baseline":"","dataSource":"","description":"","priority":"","rating":"一般","assistants":"","objectiveIds":[],"parentResultIds":[]},"unlinked-results":{"id":"unlinked-results","type":"a","title":"未关联目标或父记录的 KR","owner":"","dept":"","period":"","status":"","progress":"","start":"","end":"","shared":0,"children":["reczz28NzugLmUEj"]}},"roots":["recv6zjlY0HiVp","recv82MSFud2Jt","recv8y81YJc1pi","recv9pfD96GgJq","recvcu5C0TLiw4","recvcw4MIdus3G","unlinked-results"],"edgeCount":131,"sharedCount":4,"snapshot":{"extractedAt":"2026-10-19T13:50:14+08:00","timezone":"Asia/Shanghai","source":"https://fcnpfto448dd.feishu.cn/wiki/P5wcw90OOiYxwlkAk06c5q5bnEg?table=tblADS4aGhDrRA8p&view=vewbOwuaew","scope":"all_records","viewFilter":"等待中","objectives":{"count":26,"rev":2086},"keyResults":{"count":100,"rev":3972},"people":{"count":15,"rev":546}}}</script>
+<script>
+let activeView='canvas';
+const D=JSON.parse(document.getElementById('dataset').textContent),N=D.nodes,map=document.getElementById('map'),branches=document.getElementById('branches'),vp=document.getElementById('viewport'),svg=document.getElementById('lines');let collapsed=new Set(Object.values(N).filter(n=>n.children.length).map(n=>n.id));let links=[],scale=1,matches=[],index=-1;const nodePositions=new Map();let selectedKey=null;const el=(tag,cls,txt)=>{let x=document.createElement(tag);x.className=cls||'';if(txt!==undefined)x.textContent=txt;return x};
+const statusFilter=document.getElementById('status-filter');let visibleNodes=null,statusSavedCollapsed=null;
+const parentIds=new Map();
+for(const n of Object.values(N))for(const child of n.children){if(!parentIds.has(child))parentIds.set(child,[]);parentIds.get(child).push(n.id)}
+const statuses=[...new Set(Object.values(N).filter(n=>n.type!=='a').map(n=>n.status.trim()))].sort();
+for(const status of statuses){const option=document.createElement('option');option.value=status||'__empty';option.textContent=status||'未填写状态';statusFilter.append(option)}
+function applyStatusFilter(){
+  const value=statusFilter.value;visibleNodes=value?new Set():null;let count=0;
+  if(visibleNodes){
+    const include=id=>{if(visibleNodes.has(id))return;visibleNodes.add(id);for(const parent of parentIds.get(id)||[])include(parent)};
+    for(const n of Object.values(N))if(n.type!=='a'&&(n.status.trim()||'__empty')===value){count++;include(n.id)}
+  }
+  document.getElementById('filter-count').textContent=value?`匹配 ${count} 个节点 · 保留祖先路径`:'';
+  if(value){if(!statusSavedCollapsed)statusSavedCollapsed=new Set(collapsed);collapsed.clear()}
+  else if(statusSavedCollapsed){collapsed=statusSavedCollapsed;statusSavedCollapsed=null;if(search.value.trim())collapsed.clear()}
+  render();requestAnimationFrame(initialView);
+  for(const option of document.getElementById('jump').options)if(option.value)option.disabled=!!visibleNodes&&!visibleNodes.has(option.value);
+}
+statusFilter.onchange=applyStatusFilter;
+function build(id,anc=[]){if(anc.includes(id))return el('div','','检测到循环关联：'+id);const n=N[id],childIds=n.children.filter(i=>!visibleNodes||visibleNodes.has(i)),tree=el('div','tree'),box=el('div','node '+n.type);box.dataset.id=id;box.dataset.positionKey=[...anc,id].join('/');if(box.dataset.positionKey===selectedKey)box.classList.add('selected');const position=nodePositions.get(box.dataset.positionKey);if(position)box.style.transform=`translate(${position.x}px,${position.y}px)`;box.tabIndex=0;box.setAttribute('role','button');box.setAttribute('aria-label',n.title);box.append(el('div','eyebrow',n.type==='o'?'O / 目标':n.type==='k'?'KR / 关键结果':'数据待补全 / 本地分组'),el('div','title',n.title));box.append(el('div','meta',n.type==='a'?'本地核对分组 · '+n.children.length+' 条源记录':[n.owner,n.dept].filter(Boolean).join(' · ')||'负责人未填写'));let tags=el('div','tags');for(let t of [n.period,n.status,n.type==='k'?n.progress:'',n.priority,n.rating,n.shared>1?'共享 KR · '+n.shared+' 个目标':''])if(t)tags.append(el('span','tag '+(n.shared>1&&t.startsWith('共享')?'alert':n.type==='k'?'kr':''),t));if(childIds.length)tags.append(el('span','tag',childIds.filter(i=>N[i].type==='o').length+' 子目标 / '+childIds.filter(i=>N[i].type==='k').length+' KR'));if(visibleNodes&&(n.status.trim()||'__empty')!==statusFilter.value)tags.append(el('span','tag alert','祖先路径'));box.append(tags);if(n.measure)box.append(el('div','measure-preview','衡量标准：'+n.measure));box.onclick=()=>{if(!suppressClick)detail(n,box)};box.onkeydown=e=>{if(e.key==='Enter')detail(n,box)};tree.append(box);if(childIds.length){let b=el('button','toggle',collapsed.has(id)?'+':'−');b.setAttribute('aria-label',(collapsed.has(id)?'展开':'折叠')+n.title);b.onclick=e=>{e.stopPropagation();collapsed.has(id)?collapsed.delete(id):collapsed.add(id);render();requestAnimationFrame(()=>focusNode(document.querySelector(`[data-id="${id}"]`)))};box.append(b);if(!collapsed.has(id)){let children=el('div','children');for(let c of childIds){let sub=build(c,[...anc,id]);children.append(sub);links.push([box,sub.firstElementChild])}tree.append(children)}}return tree}
+function render(){document.getElementById('detail').style.display='none';links=[];branches.replaceChildren();for(let id of D.roots){if(visibleNodes&&!visibleNodes.has(id))continue;let t=build(id);branches.append(t);links.push([document.getElementById('root'),t.firstElementChild])}requestAnimationFrame(draw);highlight()}
+const beamCanvas=document.getElementById('beam-canvas'),beamContext=beamCanvas.getContext('2d');
+let edgeCache=[],canvasFrame=0,dragFrame=0,pendingMove=null,beamTime=0,lastBeamTime=0;
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+function geometry(edge,origin){
+  const r=edge.a.getBoundingClientRect(),s=edge.b.getBoundingClientRect();
+  const x=(r.right-origin.left)/scale,y=((r.top+r.bottom)/2-origin.top)/scale;
+  const X=(s.left-origin.left)/scale,Y=((s.top+s.bottom)/2-origin.top)/scale,bend=(X-x)/2;
+  edge.path.setAttribute('d',`M${x},${y} C${x+bend},${y} ${X-bend},${Y} ${X},${Y}`);
+  edge.points=[];let length=0,last;
+  // 曲线采样缓存，仅节点位置或布局变化时重新计算。
+  const samples=Math.max(48,Math.min(240,Math.ceil(Math.hypot(X-x,Y-y)/12)));
+  for(let i=0;i<=samples;i++){
+    const t=i/samples,u=1-t,point={x:u*u*u*x+3*u*u*t*(x+bend)+3*u*t*t*(X-bend)+t*t*t*X,y:u*u*u*y+3*u*u*t*y+3*u*t*t*Y+t*t*t*Y};
+    if(last)length+=Math.hypot(point.x-last.x,point.y-last.y);
+    point.distance=length;edge.points.push(point);last=point;
+  }
+  edge.length=length;edge.bounds={left:Math.min(x,X),right:Math.max(x,X),top:Math.min(y,Y),bottom:Math.max(y,Y)};
+}
+function draw(){
+  if(activeView!=='canvas'||!vp.clientWidth||!vp.clientHeight)return;
+  const width=map.offsetWidth,height=map.offsetHeight;
+  stage.style.width=width*scale+'px';stage.style.height=height*scale+'px';
+  svg.setAttribute('width',width);svg.setAttribute('height',height);svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+  const origin=map.getBoundingClientRect(),fragment=document.createDocumentFragment();edgeCache=[];
+  for(const [a,b] of links){
+    const connection=document.createElementNS('http://www.w3.org/2000/svg','g'),path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    connection.setAttribute('class','connection');connection.dataset.from=a.dataset.positionKey||'root';connection.dataset.to=b.dataset.positionKey;
+    path.setAttribute('class','connection-base');path.setAttribute('fill','none');path.setAttribute('stroke','#72b9d9');path.setAttribute('stroke-width','1.05');path.setAttribute('vector-effect','non-scaling-stroke');
+    const phase=[...connection.dataset.to].reduce((hash,char)=>(hash*31+char.charCodeAt(0))>>>0,0)/4294967296;
+    const delay=(connection.dataset.to.split('/').length-1)*420+phase*240;
+    const edge={a,b,path,connection,delay,active:false};geometry(edge,origin);edgeCache.push(edge);connection.append(path);fragment.append(connection);
+  }
+  svg.replaceChildren(fragment);updateConnections();queueBeamFrame();
+}
+function updateConnections(){
+  for(const edge of edgeCache){edge.active=!!selectedKey&&(edge.connection.dataset.from===selectedKey||edge.connection.dataset.to===selectedKey);edge.connection.classList.toggle('active',edge.active)}
+  queueBeamFrame();
+}
+function resizeCanvas(){
+  if(activeView!=='canvas'||!vp.clientWidth||!vp.clientHeight)return;
+  const r=vp.getBoundingClientRect(),ratio=Math.min(devicePixelRatio||1,1.5);
+  beamCanvas.style.left=r.left+'px';beamCanvas.style.top=r.top+'px';beamCanvas.style.width=r.width+'px';beamCanvas.style.height=r.height+'px';
+  beamCanvas.width=Math.round(r.width*ratio);beamCanvas.height=Math.round(r.height*ratio);beamContext.setTransform(ratio,0,0,ratio,0,0);queueBeamFrame();
+}
+function pointAt(edge,distance){
+  const points=edge.points;let low=1,high=points.length-1;
+  while(low<high){const mid=(low+high)>>1;if(points[mid].distance<distance)low=mid+1;else high=mid}
+  const a=points[low-1],b=points[low],t=(distance-a.distance)/(b.distance-a.distance||1);
+  return {x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t};
+}
+function animateBeams(time){
+  canvasFrame=0;if(document.hidden||activeView!=='canvas')return;
+  const viewport=vp.getBoundingClientRect(),origin=map.getBoundingClientRect(),ox=origin.left-viewport.left,oy=origin.top-viewport.top;
+  beamContext.clearRect(0,0,viewport.width,viewport.height);
+  if(reducedMotion.matches){lastBeamTime=0;return}
+  if(lastBeamTime)beamTime+=Math.min(time-lastBeamTime,64);
+  lastBeamTime=time;let visible=false;
+  for(const edge of edgeCache){
+    const b=edge.bounds,length=edge.length*scale;
+    if(length<1||ox+b.right*scale<-12||ox+b.left*scale>viewport.width+12||oy+b.bottom*scale<-12||oy+b.top*scale>viewport.height+12)continue;
+    visible=true;
+    // 细蓝底线上叠加局部流光，沿弧长匀速前进；首尾渐隐。
+    const elapsed=beamTime-edge.delay;
+    if(elapsed<0)continue;
+    const trail=2*Math.min(160,Math.max(64,length*.42)),cycle=length+trail+130;
+    const head=(elapsed*.18)%cycle,start=Math.max(0,head-trail),end=Math.min(length,head);
+    if(end-start<.5)continue;
+    const alpha=Math.min(1,head/trail,(length+trail-head)/trail);
+    const steps=Math.max(2,Math.ceil((end-start)/4)),ribbon=[];
+    for(let i=0;i<=steps;i++){
+      const distance=start+(end-start)*i/steps,point=pointAt(edge,distance/scale);
+      const before=pointAt(edge,Math.max(0,distance-1)/scale),after=pointAt(edge,Math.min(length,distance+1)/scale);
+      const dx=after.x-before.x,dy=after.y-before.y,norm=Math.hypot(dx,dy)||1;
+      const taper=Math.sin(Math.PI*(distance-head+trail)/trail);
+      ribbon.push({x:ox+point.x*scale,y:oy+point.y*scale,nx:-dy/norm,ny:dx/norm,taper:Math.max(0,taper)});
+    }
+    // 五层收尖光带：外缘柔淡，中心更亮，覆盖底线时降低饱和度。
+    for(const [width,color,opacity] of [[6,'#83b6c5',.08],[4.3,'#91bfcc',.13],[2.8,'#a9cfd8',.3],[1.8,'#effbff',.95],[1.2,'#ffffff',1]]){
+      beamContext.beginPath();
+      for(let side=1;side>=-1;side-=2)for(let i=0;i<ribbon.length;i++){
+        const point=ribbon[side===1?i:ribbon.length-1-i],radius=point.taper*width*(edge.active?1.25:1)/2;
+        const x=point.x+point.nx*radius*side,y=point.y+point.ny*radius*side;
+        if(side===1&&i===0)beamContext.moveTo(x,y);else beamContext.lineTo(x,y);
+      }
+      beamContext.closePath();beamContext.fillStyle=color;beamContext.globalAlpha=alpha*opacity;beamContext.fill();
+    }
+  }
+  beamContext.globalAlpha=1;
+  if(visible)canvasFrame=requestAnimationFrame(animateBeams);else lastBeamTime=0;
+}
+function queueBeamFrame(){
+  if(!document.hidden&&activeView==='canvas'&&!canvasFrame){lastBeamTime=0;canvasFrame=requestAnimationFrame(animateBeams)}
+}
+function applyDragMove(){
+  dragFrame=0;const move=pendingMove;pendingMove=null;if(!move)return;
+  if(move.box){
+    nodePositions.set(move.key,move.position);move.box.style.transform=`translate(${move.position.x}px,${move.position.y}px)`;
+    const origin=map.getBoundingClientRect();for(const edge of edgeCache)if(edge.a===move.box||edge.b===move.box)geometry(edge,origin);
+  }else{vp.scrollLeft=move.left;vp.scrollTop=move.top}
+  queueBeamFrame();
+}
+function detail(n,box){
+  selectedKey=box.dataset.positionKey;updateConnections();
+  document.querySelectorAll('.selected').forEach(x=>x.classList.remove('selected'));box.classList.add('selected');
+  const body=document.getElementById('detailbody');
+  body.replaceChildren(el('div','eyebrow',n.type==='a'?'数据待补全 / 本地分组':n.type.toUpperCase()+' / '+n.id),el('h2','',n.title));
+  if(n.type==='a')body.append(el('p','','此分组展示源表中未关联目标或父记录的 KR，仅用于数据核对，不是源表中的目标。'));
+  else{
+    const fields=[['负责人',n.owner],['所属部门',n.dept],['周期',n.period],['状态',n.status],['进度（主表）',n.progress],['开始时间',n.start],['完成时间',n.end]];
+    if(n.type==='k')fields.push(['协助人',n.assistants],['优先级',n.priority],['评级',n.rating],['所属目标',n.objectiveIds.map(id=>N[id].title).join('；')],['父记录',n.parentResultIds.map(id=>N[id].title+'（'+id+'）').join('；')]);
+    for(const [label,value] of fields)body.append(el('p','',label+'：'+(value||'未填写')));
+    if(n.type==='k'){
+      const section=el('div','detail-section');
+      for(const [label,value] of [['衡量标准',n.measure],['当前基线值',n.baseline],['数据来源',n.dataSource],['详细说明',n.description]])section.append(el('h3','',label),el('p','',value||'未填写'));
+      body.append(section);
+    }
+    if(n.shared>1)body.append(el('p','','此 KR 关联 '+n.shared+' 个目标，重复展示不代表多条记录。'));
+  }
+  document.getElementById('detail').style.display='block';
+}
+function highlight(){let q=document.getElementById('search').value.trim().toLowerCase();matches=[];document.querySelectorAll('.node[data-id]').forEach(b=>{let n=N[b.dataset.id],hit=q&&[n.title,n.owner,n.dept,n.id,n.measure,n.baseline,n.dataSource,n.description,n.priority,n.rating,n.assistants].join(' ').toLowerCase().includes(q);b.classList.toggle('match',!!hit);if(hit)matches.push(b)});document.getElementById('found').textContent=q?matches.length+' 处匹配':'';index=-1}
+const stage=document.getElementById('stage'),search=document.getElementById('search');
+let suppressClick=false,drag=null,savedCollapsed=null;
+function focusNode(box){
+  const r=box.getBoundingClientRect(),v=vp.getBoundingClientRect();
+  vp.scrollTo({left:vp.scrollLeft+r.left-v.left-(vp.clientWidth-r.width)/2,top:vp.scrollTop+r.top-v.top-(vp.clientHeight-r.height)/2,behavior:'auto'});
+}
+function zoom(value,cx=vp.clientWidth/2,cy=vp.clientHeight/2){
+  const old=scale,origin=48,x=(vp.scrollLeft+cx-origin)/old,y=(vp.scrollTop+cy-origin)/old;
+  scale=Math.max(.35,Math.min(1.8,value));map.style.transform=`scale(${scale})`;
+  document.getElementById('zoom').textContent=Math.round(scale*100)+'%';
+  // 不重算连线，节点与 SVG 随共同父容器一起缩放，避免坐标转换时序差异。
+  stage.style.width=map.offsetWidth*scale+'px';stage.style.height=map.offsetHeight*scale+'px';
+  vp.scrollLeft=x*scale+origin-cx;vp.scrollTop=y*scale+origin-cy;queueBeamFrame();
+}
+function initialView(){draw();focusNode(document.getElementById('root'))}
+search.oninput=()=>{
+  if(search.value.trim()){
+    if(!savedCollapsed)savedCollapsed=new Set(collapsed);
+    collapsed.clear();
+  }else if(savedCollapsed){collapsed=savedCollapsed;savedCollapsed=null}
+  render();requestAnimationFrame(()=>{if(matches.length){index=0;focusNode(matches[0])}});
+};
+document.getElementById('next').onclick=()=>{if(matches.length)focusNode(matches[++index%matches.length])};
+document.getElementById('expand').onclick=()=>{collapsed.clear();render();requestAnimationFrame(()=>focusNode(document.getElementById('root')))};
+document.getElementById('overview').onclick=()=>{search.value='';savedCollapsed=null;collapsed=new Set(Object.values(N).filter(n=>n.children.length).map(n=>n.id));render();requestAnimationFrame(initialView)};
+document.getElementById('minus').onclick=()=>zoom(scale-.1);
+document.getElementById('plus').onclick=()=>zoom(scale+.1);
+document.getElementById('reset').textContent='回到中心';
+document.getElementById('reset').onclick=()=>{zoom(1);focusNode(document.getElementById('root'))};
+document.getElementById('pan-left').onclick=()=>vp.scrollBy({left:-vp.clientWidth*.6,behavior:'smooth'});
+document.getElementById('pan-right').onclick=()=>vp.scrollBy({left:vp.clientWidth*.6,behavior:'smooth'});
+document.getElementById('close').onclick=()=>document.getElementById('detail').style.display='none';
+const jump=document.getElementById('jump');
+for(const id of D.roots){if(N[id].type!=='o')continue;const option=document.createElement('option');option.value=id;option.textContent=N[id].title.slice(0,28);jump.append(option)}
+jump.onchange=()=>{if(jump.value){const box=document.querySelector(`[data-id="${jump.value}"]`);if(box)focusNode(box)}};
+vp.addEventListener('pointerdown',e=>{
+  if(e.button!==0||e.target.closest('button'))return;
+  const box=e.target.closest('.node');
+  const key=box?(box.dataset.positionKey||'root'):null,position=nodePositions.get(key)||{x:0,y:0};
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:vp.scrollLeft,top:vp.scrollTop,moved:false,box,key,position,scale};
+
+});
+vp.addEventListener('pointermove',e=>{
+  if(!drag||drag.id!==e.pointerId)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(Math.hypot(dx,dy)>4&&!drag.moved){drag.moved=true;vp.setPointerCapture(e.pointerId)}
+  if(drag.moved){
+    vp.classList.add('dragging');
+    if(drag.box){
+      pendingMove={box:drag.box,key:drag.key,position:{x:drag.position.x+dx/drag.scale,y:drag.position.y+dy/drag.scale}};
+    }else pendingMove={left:drag.left-dx,top:drag.top-dy};
+    if(!dragFrame)dragFrame=requestAnimationFrame(applyDragMove);
+  }
+});
+function endDrag(e){
+  if(!drag)return;if(dragFrame){cancelAnimationFrame(dragFrame);applyDragMove()}suppressClick=drag.moved;drag=null;vp.classList.remove('dragging');
+  if(vp.hasPointerCapture(e.pointerId))vp.releasePointerCapture(e.pointerId);
+  setTimeout(()=>suppressClick=false,0);
+}
+vp.addEventListener('pointerup',endDrag);vp.addEventListener('pointercancel',endDrag);
+vp.addEventListener('wheel',e=>{
+  if(e.ctrlKey||e.metaKey){e.preventDefault();const r=vp.getBoundingClientRect();zoom(scale*Math.exp(-e.deltaY*.005),e.clientX-r.left,e.clientY-r.top)}
+  else if(e.shiftKey&&!e.deltaX){e.preventDefault();vp.scrollLeft+=e.deltaY}
+},{passive:false});
+vp.addEventListener('keydown',e=>{
+  if(e.target!==vp)return;const delta={ArrowLeft:[-160,0],ArrowRight:[160,0],ArrowUp:[0,-160],ArrowDown:[0,160]}[e.key];
+  if(delta){e.preventDefault();vp.scrollBy({left:delta[0],top:delta[1],behavior:'smooth'})}
+});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('detail').style.display='none'});
+document.getElementById('root').onclick=()=>{if(suppressClick)return;selectedKey='root';document.querySelectorAll('.selected').forEach(x=>x.classList.remove('selected'));document.getElementById('root').classList.add('selected');updateConnections()};
+new ResizeObserver(draw).observe(map);new ResizeObserver(resizeCanvas).observe(vp);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){cancelAnimationFrame(canvasFrame);canvasFrame=0}else queueBeamFrame()});
+vp.addEventListener('scroll',queueBeamFrame,{passive:true});
+reducedMotion.addEventListener('change',()=>{cancelAnimationFrame(canvasFrame);canvasFrame=0;queueBeamFrame()});
+render();requestAnimationFrame(()=>{initialView();resizeCanvas();queueBeamFrame()});
+
+// Each mounted view owns its scroll position; the canvas keeps its original state.
+const canvasView=document.getElementById('canvas-view'),reportView=document.getElementById('report-view');
+const viewTabs=[...document.querySelectorAll('.view-tab')];
+const canvasSummary=document.getElementById('page-summary').textContent;
+const viewScroll={canvas:{left:0,top:0},report:{left:0,top:0}};
+function switchView(view){
+  if(view===activeView)return;
+  const previous=activeView==='canvas'?vp:reportView;
+  viewScroll[activeView]={left:previous.scrollLeft,top:previous.scrollTop};
+  activeView=view;
+  canvasView.hidden=view!=='canvas';reportView.hidden=view!=='report';
+  for(const tab of viewTabs){const selected=tab.dataset.view===view;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1}
+  document.getElementById('page-title').textContent=view==='canvas'?'技术中心 · OKR 关系图':'技术中心 · OKR 进度日志';
+  document.getElementById('page-summary').textContent=view==='canvas'?canvasSummary:'2026-10-12至2026-10-18　/　KR 状态：进行中　/　报告快照：2026.10.15';
+  cancelAnimationFrame(canvasFrame);canvasFrame=0;
+  beamContext.clearRect(0,0,beamCanvas.width,beamCanvas.height);
+  requestAnimationFrame(()=>{
+    const saved=viewScroll[activeView];
+    if(activeView==='canvas'){draw();resizeCanvas();vp.scrollLeft=saved.left;vp.scrollTop=saved.top;queueBeamFrame()}
+    else{reportView.scrollLeft=saved.left;reportView.scrollTop=saved.top}
+  });
+}
+for(const tab of viewTabs){
+  tab.addEventListener('click',()=>switchView(tab.dataset.view));
+  tab.addEventListener('keydown',event=>{
+    const current=viewTabs.indexOf(tab);
+    const next=event.key==='ArrowRight'?(current+1)%viewTabs.length:event.key==='ArrowLeft'?(current+viewTabs.length-1)%viewTabs.length:event.key==='Home'?0:event.key==='End'?viewTabs.length-1:null;
+    if(next===null)return;
+    event.preventDefault();switchView(viewTabs[next].dataset.view);viewTabs[next].focus();
+  });
+}
+reportView.addEventListener('click',event=>{
+  const anchor=event.target.closest('a[href^="#"]');if(!anchor)return;
+  const target=document.getElementById(anchor.getAttribute('href').slice(1));
+  if(!target||!reportView.contains(target))return;
+  event.preventDefault();
+  const offset=reportView.querySelector('.topbar').offsetHeight+16;
+  const top=target.getBoundingClientRect().top-reportView.getBoundingClientRect().top+reportView.scrollTop-offset;
+  reportView.scrollTo({top:Math.max(0,top),behavior:reducedMotion.matches?'auto':'smooth'});
+  target.setAttribute('tabindex','-1');target.focus({preventScroll:true});
+});
+
+</script>
+<script>
+
+/* OriginKit Particle Drift: https://www.originkit.dev/components/particle-drift
+   Retrieved via the official CLI 0.2.25. Original WebGL shaders/algorithm retained;
+   React lifecycle adapted to native DOM for this self-contained internal page. */
+(() => {
+    const canvas = document.getElementById('hero-background')
+    const motion = matchMedia('(prefers-reduced-motion: reduce)')
+    const settings = {
+        base: '#69707b', accent: '#69707b', density: 32, dotSize: 2.5,
+        speed: 8 / 50, direction: 0, hover: 0, linkDistance: 150, linkThickness: 1,
+    }
+const MAX_DPR = 2
+const MAX_LINES = 32 * 31 / 2
+const EDGE = 20
+
+const LINE_VERT = `
+precision highp float;
+
+attribute vec2  a_p0;
+attribute vec2  a_p1;
+attribute vec2  a_corner;
+attribute vec3  a_shade;
+
+uniform vec2  uSize;
+
+varying float v_alpha;
+varying float v_mix;
+varying float v_off;
+varying float v_half;
+
+void main(){
+  vec2 d = a_p1 - a_p0;
+  float len = max(length(d), 1e-5);
+  vec2 nrm = vec2(-d.y, d.x) / len;
+
+  float half_ = max(a_shade.z * 0.5, 0.35);
+  float ext = half_ + 0.75;
+  vec2 p = mix(a_p0, a_p1, a_corner.x);
+  p += nrm * a_corner.y * ext;
+
+  v_alpha = a_shade.x;
+  v_mix = a_shade.y;
+  v_off = a_corner.y * ext;
+  v_half = half_;
+  gl_Position = vec4(p.x / uSize.x * 2.0 - 1.0, 1.0 - p.y / uSize.y * 2.0, 0.0, 1.0);
+}
+`
+
+const LINE_FRAG = `
+precision mediump float;
+
+uniform vec3 uBase, uAccent;
+
+varying float v_alpha;
+varying float v_mix;
+varying float v_off;
+varying float v_half;
+
+void main(){
+  float cov = clamp((v_half - abs(v_off)) / 0.75 + 0.5, 0.0, 1.0);
+  float a = v_alpha * cov;
+  vec3 col = mix(uBase, uAccent, v_mix);
+  gl_FragColor = vec4(col * a, a);
+}
+`
+
+const DOT_VERT = `
+precision highp float;
+
+attribute vec2  a_pos;
+attribute float a_lit;
+
+uniform vec2  uSize;
+uniform float uDpr, uDot;
+
+varying float v_lit;
+
+void main(){
+  gl_PointSize = max(1.0, uDot * uDpr);
+  v_lit = a_lit;
+  gl_Position = vec4(a_pos.x / uSize.x * 2.0 - 1.0, 1.0 - a_pos.y / uSize.y * 2.0, 0.0, 1.0);
+}
+`
+
+const DOT_FRAG = `
+precision mediump float;
+
+uniform vec3  uBase, uAccent;
+uniform float uRestAlpha;
+
+varying float v_lit;
+
+void main(){
+  float d = length(gl_PointCoord - 0.5) * 2.0;
+  float disc = 1.0 - smoothstep(0.72, 1.0, d);
+  vec3 col = mix(uBase, uAccent, v_lit);
+  float a = disc * mix(uRestAlpha, 1.0, v_lit);
+  if (a <= 0.004) discard;
+  gl_FragColor = vec4(col * a, a);
+}
+`
+
+function compile(gl, type, src) {
+    const sh = gl.createShader(type)
+    if (!sh) return null
+    gl.shaderSource(sh, src)
+    gl.compileShader(sh)
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        console.error("ParticleDrift shader:", gl.getShaderInfoLog(sh))
+        gl.deleteShader(sh)
+        return null
+    }
+    return sh
+}
+
+function link(gl, vsSrc, fsSrc) {
+    const vs = compile(gl, gl.VERTEX_SHADER, vsSrc)
+    const fs = compile(gl, gl.FRAGMENT_SHADER, fsSrc)
+    if (!vs || !fs) { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); return null }
+    const prog = gl.createProgram()
+    if (!prog) { gl.deleteShader(vs); gl.deleteShader(fs); return null }
+    gl.attachShader(prog, vs)
+    gl.attachShader(prog, fs)
+    gl.linkProgram(prog)
+    gl.deleteShader(vs)
+    gl.deleteShader(fs)
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        console.error("ParticleDrift link:", gl.getProgramInfoLog(prog))
+        gl.deleteProgram(prog)
+        return null
+    }
+    return prog
+}
+
+function parseColor(input, fb) {
+    if (!input) return fb
+    const str = String(input).trim()
+    if (str.charAt(0) === "#") {
+        let hex = str.slice(1)
+        if (hex.length === 3 || hex.length === 4) {
+            hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2]
+        }
+        if (hex.length >= 6) {
+            const r = parseInt(hex.slice(0, 2), 16)
+            const g = parseInt(hex.slice(2, 4), 16)
+            const b = parseInt(hex.slice(4, 6), 16)
+            if (!isNaN(r) && !isNaN(g) && !isNaN(b)) return [r / 255, g / 255, b / 255]
+        }
+        return fb
+    }
+    const m = str.match(/[\d.]+/g)
+    if (m && m.length >= 3) {
+        return [
+            Math.min(255, parseFloat(m[0])) / 255,
+            Math.min(255, parseFloat(m[1])) / 255,
+            Math.min(255, parseFloat(m[2])) / 255,
+        ]
+    }
+    return fb
+}
+
+function rng(seed) {
+    let a = seed >>> 0
+    return function () {
+        a += 0x6d2b79f5
+        let t = a
+        t = Math.imul(t ^ (t >>> 15), t | 1)
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+}
+
+const CORNERS = [
+    [0, -1], [1, -1], [1, 1],
+    [0, -1], [1, 1], [0, 1],
+]
+
+
+// Static rendering of the same seeded node network when WebGL is unavailable.
+function staticBackground(target) {
+    const context = target.getContext('2d')
+    if (!context) return
+    const paint = () => {
+        const width = target.clientWidth, height = target.clientHeight
+        if (!width || !height) return
+        const ratio = Math.min(devicePixelRatio || 1, MAX_DPR)
+        target.width = Math.round(width * ratio)
+        target.height = Math.round(height * ratio)
+        context.setTransform(ratio, 0, 0, ratio, 0, 0)
+        const random = rng(20260824), points = []
+        for (let i = 0; i < settings.density; i++) {
+            points.push({ x: random() * width, y: random() * height })
+            random() // Preserve the official generator's per-node speed sample.
+        }
+        context.lineWidth = settings.linkThickness
+        for (let i = 0; i < points.length; i++) for (let j = i + 1; j < points.length; j++) {
+            const a = points[i], b = points[j], distance = Math.hypot(a.x - b.x, a.y - b.y)
+            if (distance >= settings.linkDistance) continue
+            context.strokeStyle = `rgba(105,112,123,${0.28 * (1 - distance / settings.linkDistance)})`
+            context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke()
+        }
+        context.fillStyle = 'rgba(105,112,123,.65)'
+        for (const point of points) {
+            context.beginPath(); context.arc(point.x, point.y, settings.dotSize / 2, 0, Math.PI * 2); context.fill()
+        }
+    }
+    const resize = new ResizeObserver(paint)
+    resize.observe(target)
+    paint()
+}
+function replaceWithStatic() {
+    // A canvas cannot switch from an acquired WebGL context to a 2D context.
+    const fallback = canvas.cloneNode(false)
+    canvas.replaceWith(fallback)
+    staticBackground(fallback)
+}
+
+const gl = canvas.getContext("webgl", { alpha: true, antialias: false, depth: false, premultipliedAlpha: true })
+if (!gl) {
+    staticBackground(canvas)
+    return
+}
+
+const lineProg = link(gl, LINE_VERT, LINE_FRAG)
+const dotProg = link(gl, DOT_VERT, DOT_FRAG)
+if (!lineProg || !dotProg) {
+    if (lineProg) gl.deleteProgram(lineProg)
+    if (dotProg) gl.deleteProgram(dotProg)
+    replaceWithStatic()
+    return
+}
+
+const locs = new Map()
+const u = (prog, name) => {
+    const key = (prog === lineProg ? "L:" : "D:") + name
+    if (!locs.has(key)) locs.set(key, gl.getUniformLocation(prog, name))
+    return locs.get(key)
+}
+
+const lP0 = new Float32Array(MAX_LINES * 6 * 2)
+const lP1 = new Float32Array(MAX_LINES * 6 * 2)
+const lCorner = new Float32Array(MAX_LINES * 6 * 2)
+const lShade = new Float32Array(MAX_LINES * 6 * 3)
+for (let e = 0; e < MAX_LINES; e++) {
+    for (let c = 0; c < 6; c++) {
+        const k = (e * 6 + c) * 2
+        lCorner[k] = CORNERS[c][0]
+        lCorner[k + 1] = CORNERS[c][1]
+    }
+}
+const bP0 = gl.createBuffer()
+const bP1 = gl.createBuffer()
+const bCorner = gl.createBuffer()
+const bShade = gl.createBuffer()
+gl.bindBuffer(gl.ARRAY_BUFFER, bP0)
+gl.bufferData(gl.ARRAY_BUFFER, lP0.byteLength, gl.DYNAMIC_DRAW)
+gl.bindBuffer(gl.ARRAY_BUFFER, bP1)
+gl.bufferData(gl.ARRAY_BUFFER, lP1.byteLength, gl.DYNAMIC_DRAW)
+gl.bindBuffer(gl.ARRAY_BUFFER, bCorner)
+gl.bufferData(gl.ARRAY_BUFFER, lCorner, gl.STATIC_DRAW)
+gl.bindBuffer(gl.ARRAY_BUFFER, bShade)
+gl.bufferData(gl.ARRAY_BUFFER, lShade.byteLength, gl.DYNAMIC_DRAW)
+
+const R = rng(20260824)
+
+let nCount = 0
+let nx = new Float32Array(0)
+let ny = new Float32Array(0)
+let nSpd = new Float32Array(0)
+let gPos = new Float32Array(0)
+let gLit = new Float32Array(0)
+const bGPos = gl.createBuffer()
+const bGLit = gl.createBuffer()
+
+const buildNodes = (n, w, h) => {
+    nCount = n
+    nx = new Float32Array(n)
+    ny = new Float32Array(n)
+    nSpd = new Float32Array(n)
+    gPos = new Float32Array(n * 2)
+    gLit = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+        nx[i] = R() * w
+        ny[i] = R() * h
+        nSpd[i] = (R() * 0.4 + 0.1) * 60
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, bGPos)
+    gl.bufferData(gl.ARRAY_BUFFER, gPos.byteLength, gl.DYNAMIC_DRAW)
+    gl.bindBuffer(gl.ARRAY_BUFFER, bGLit)
+    gl.bufferData(gl.ARRAY_BUFFER, gLit.byteLength, gl.DYNAMIC_DRAW)
+}
+
+let raf = 0
+let last = performance.now()
+let builtN = -1
+let builtW = 0
+let builtH = 0
+
+const render = (now) => {
+    raf = 0
+    if (document.hidden || printing || gl.isContextLost()) return
+    const dt = motion.matches ? 0 : Math.min(0.05, Math.max(0, (now - last) / 1000))
+    last = now
+    const v = settings
+    const sp = v.speed
+
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR)
+    const cw = canvas.clientWidth
+    const ch = canvas.clientHeight
+    if (cw <= 0 || ch <= 0) return
+    const bw = Math.max(1, Math.round(cw * dpr))
+    const bh = Math.max(1, Math.round(ch * dpr))
+    if (canvas.width !== bw || canvas.height !== bh) {
+        canvas.width = bw
+        canvas.height = bh
+    }
+    gl.viewport(0, 0, bw, bh)
+
+    if ((v.density) !== builtN) {
+        buildNodes(v.density, cw, ch)
+        builtN = v.density
+    }
+    if (cw !== builtW || ch !== builtH) {
+        const sx = cw / Math.max(builtW || cw, 1)
+        const sy = ch / Math.max(builtH || ch, 1)
+        for (let i = 0; i < nCount; i++) {
+            nx[i] *= sx
+            ny[i] *= sy
+        }
+        builtW = cw
+        builtH = ch
+    }
+
+    const ptr = { x: -10000, y: -10000 }
+    const hv = v.hover
+    const reach = 180 * (hv > 0 ? 1 : 0)
+    const LINKD = v.linkDistance
+    const LINKW = v.linkThickness
+
+    const th = ((v.direction) * Math.PI) / 180
+    const dirX = Math.sin(th)
+    const dirY = Math.cos(th)
+
+    let lines = 0
+    const pushLine = (
+        x0, y0, x1, y1,
+        a0, a1, mix, wpx
+    ) => {
+        if (lines >= MAX_LINES) return
+        for (let c = 0; c < 6; c++) {
+            const k = (lines * 6 + c) * 2
+            const s3 = (lines * 6 + c) * 3
+            lP0[k] = x0
+            lP0[k + 1] = y0
+            lP1[k] = x1
+            lP1[k + 1] = y1
+
+            lShade[s3] = CORNERS[c][0] === 0 ? a0 : a1
+            lShade[s3 + 1] = mix
+            lShade[s3 + 2] = wpx
+        }
+        lines++
+    }
+
+    for (let i = 0; i < nCount; i++) {
+        nx[i] += nSpd[i] * dirX * dt * sp
+        ny[i] += nSpd[i] * dirY * dt * sp
+
+        if (nx[i] < -EDGE) {
+            nx[i] = cw + EDGE
+            ny[i] = R() * ch
+        } else if (nx[i] > cw + EDGE) {
+            nx[i] = -EDGE
+            ny[i] = R() * ch
+        }
+        if (ny[i] < -EDGE) {
+            ny[i] = ch + EDGE
+            nx[i] = R() * cw
+        } else if (ny[i] > ch + EDGE) {
+            ny[i] = -EDGE
+            nx[i] = R() * cw
+        }
+        const dx = ptr.x - nx[i]
+        const dy = ptr.y - ny[i]
+        const d = Math.sqrt(dx * dx + dy * dy)
+        const lit = reach > 0 && d < reach ? 1 : 0
+        if (lit === 1) {
+            const a = 0.5 * (1 - d / reach) * hv
+            pushLine(nx[i], ny[i], ptr.x, ptr.y, a, a, 1, LINKW)
+        }
+        gPos[i * 2] = nx[i]
+        gPos[i * 2 + 1] = ny[i]
+        gLit[i] = lit
+    }
+
+    if (LINKD > 0) {
+        const l2 = LINKD * LINKD
+        for (let i = 0; i < nCount && lines < MAX_LINES; i++) {
+            for (let j = i + 1; j < nCount && lines < MAX_LINES; j++) {
+                const dx = nx[i] - nx[j]
+                const dy = ny[i] - ny[j]
+                const dd = dx * dx + dy * dy
+                if (dd >= l2) continue
+                const a = 0.28 * (1 - Math.sqrt(dd) / LINKD)
+                pushLine(nx[i], ny[i], nx[j], ny[j], a, a, 0, LINKW)
+            }
+        }
+    }
+
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.disable(gl.DEPTH_TEST)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+
+    const cb = parseColor(v.base, [0.612, 0.639, 0.686])
+    const ca = parseColor(v.accent, [0.376, 0.647, 0.98])
+
+    if (lines > 0) {
+        gl.useProgram(lineProg)
+        const verts = lines * 6
+        gl.bindBuffer(gl.ARRAY_BUFFER, bP0)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lP0.subarray(0, verts * 2))
+        const aP0 = gl.getAttribLocation(lineProg, "a_p0")
+        gl.enableVertexAttribArray(aP0)
+        gl.vertexAttribPointer(aP0, 2, gl.FLOAT, false, 0, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, bP1)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lP1.subarray(0, verts * 2))
+        const aP1 = gl.getAttribLocation(lineProg, "a_p1")
+        gl.enableVertexAttribArray(aP1)
+        gl.vertexAttribPointer(aP1, 2, gl.FLOAT, false, 0, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, bCorner)
+        const aCorner = gl.getAttribLocation(lineProg, "a_corner")
+        gl.enableVertexAttribArray(aCorner)
+        gl.vertexAttribPointer(aCorner, 2, gl.FLOAT, false, 0, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, bShade)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, lShade.subarray(0, verts * 3))
+        const aShade = gl.getAttribLocation(lineProg, "a_shade")
+        gl.enableVertexAttribArray(aShade)
+        gl.vertexAttribPointer(aShade, 3, gl.FLOAT, false, 0, 0)
+
+        gl.uniform2f(u(lineProg, "uSize"), cw, ch)
+        gl.uniform3f(u(lineProg, "uBase"), cb[0], cb[1], cb[2])
+        gl.uniform3f(u(lineProg, "uAccent"), ca[0], ca[1], ca[2])
+        gl.drawArrays(gl.TRIANGLES, 0, verts)
+        gl.disableVertexAttribArray(aP0)
+        gl.disableVertexAttribArray(aP1)
+        gl.disableVertexAttribArray(aCorner)
+        gl.disableVertexAttribArray(aShade)
+    }
+
+    if (nCount > 0) {
+        gl.useProgram(dotProg)
+        gl.bindBuffer(gl.ARRAY_BUFFER, bGPos)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, gPos)
+        const aPos = gl.getAttribLocation(dotProg, "a_pos")
+        gl.enableVertexAttribArray(aPos)
+        gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0)
+        gl.bindBuffer(gl.ARRAY_BUFFER, bGLit)
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, gLit)
+        const aLit = gl.getAttribLocation(dotProg, "a_lit")
+        gl.enableVertexAttribArray(aLit)
+        gl.vertexAttribPointer(aLit, 1, gl.FLOAT, false, 0, 0)
+
+        gl.uniform2f(u(dotProg, "uSize"), cw, ch)
+        gl.uniform1f(u(dotProg, "uDpr"), dpr)
+        gl.uniform1f(u(dotProg, "uDot"), v.dotSize)
+        gl.uniform1f(u(dotProg, "uRestAlpha"), 0.65)
+        gl.uniform3f(u(dotProg, "uBase"), cb[0], cb[1], cb[2])
+        gl.uniform3f(u(dotProg, "uAccent"), ca[0], ca[1], ca[2])
+        gl.drawArrays(gl.POINTS, 0, nCount)
+        gl.disableVertexAttribArray(aPos)
+        gl.disableVertexAttribArray(aLit)
+    }
+
+    if (!motion.matches) raf = requestAnimationFrame(render)
+}
+
+
+// Render one still frame for reduced motion; pause completely when hidden/printing.
+let printing = false
+const schedule = () => {
+    if (!raf && !document.hidden && !printing && !gl.isContextLost()) {
+        last = performance.now()
+        raf = requestAnimationFrame(render)
+    }
+}
+const pause = () => { cancelAnimationFrame(raf); raf = 0 }
+const onVisibility = () => { if (document.hidden) pause(); else schedule() }
+const onMotion = () => { pause(); schedule() }
+const beforePrint = () => { printing = true; pause() }
+const afterPrint = () => { printing = false; schedule() }
+const onContextLost = event => { event.preventDefault(); pause(); observer.disconnect(); replaceWithStatic() }
+const observer = new ResizeObserver(schedule)
+observer.observe(canvas)
+document.addEventListener('visibilitychange', onVisibility)
+motion.addEventListener('change', onMotion)
+window.addEventListener('beforeprint', beforePrint)
+window.addEventListener('afterprint', afterPrint)
+canvas.addEventListener('webglcontextlost', onContextLost)
+// pagehide also runs for the back-forward cache; retain resources for pageshow.
+window.addEventListener('pagehide', pause)
+window.addEventListener('pageshow', schedule)
+schedule()
+
+})()
+</script>
+</body>
+</html>

@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS admins (id uuid PRIMARY KEY, username text UNIQUE NOT NULL, password_hash text NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (token_hash text PRIMARY KEY, admin_id uuid REFERENCES admins(id) ON DELETE CASCADE, expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS login_attempts (key text PRIMARY KEY, attempts int NOT NULL, since timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS configurations (id uuid PRIMARY KEY, kind text NOT NULL, name text NOT NULL, version int NOT NULL, data jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS configurations_kind ON configurations(kind, created_at DESC);
+CREATE TABLE IF NOT EXISTS snapshots (id uuid PRIMARY KEY, source_config_id uuid REFERENCES configurations(id), data jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS jobs (id uuid PRIMARY KEY, kind text NOT NULL, status text NOT NULL, stage text NOT NULL DEFAULT '等待执行', input jsonb NOT NULL, output jsonb, error text, created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, finished_at timestamptz, heartbeat_at timestamptz);
+CREATE UNIQUE INDEX IF NOT EXISTS one_sync ON jobs(kind) WHERE kind='sync' AND status IN ('queued','running');
+CREATE TABLE IF NOT EXISTS reports (id uuid PRIMARY KEY, job_id uuid UNIQUE REFERENCES jobs(id), snapshot_id uuid REFERENCES snapshots(id), data jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS app_state (id int PRIMARY KEY CHECK(id=1), snapshot_id uuid REFERENCES snapshots(id), report_id uuid REFERENCES reports(id));
+INSERT INTO app_state(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS publications (id uuid PRIMARY KEY, report_id uuid REFERENCES reports(id), admin_id uuid REFERENCES admins(id), created_at timestamptz NOT NULL DEFAULT now());
