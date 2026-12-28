@@ -321,6 +321,47 @@ th {
 .table-wrap {
   overflow: auto;
 }
+.daily-sync-runs th,
+.daily-sync-runs td:not(:last-child) {
+  white-space: nowrap;
+}
+.friday-draft {
+  margin-top: 6px;
+  line-height: 1.6;
+}
+.friday-draft a {
+  color: var(--accent);
+}
+@media (max-width: 950px) {
+  :is(.daily-sync-runs, .report-jobs) thead {
+    display: none;
+  }
+  :is(.daily-sync-runs, .report-jobs) tr {
+    display: block;
+    border-top: 1px solid var(--line);
+    padding: 10px 0;
+  }
+  :is(.daily-sync-runs, .report-jobs) td {
+    display: grid;
+    grid-template-columns: 84px 1fr;
+    border: 0;
+    padding: 3px 0;
+  }
+  .report-jobs td[data-label] {
+    justify-items: start;
+  }
+  .report-jobs td:not([data-label]) {
+    grid-template-columns: 1fr;
+  }
+  .report-jobs button.secondary,
+  .report-jobs p {
+    margin: 0;
+  }
+  :is(.daily-sync-runs, .report-jobs) td::before {
+    content: attr(data-label);
+    color: var(--muted);
+  }
+}
 .badge {
   padding: 3px 8px;
   border-radius: 4px;
@@ -613,6 +654,7 @@ pre {
   color: var(--accent);
   margin-bottom: 16px;
 }
+.agent-suggestions select,
 .agent-title select {
   margin-left: auto;
   min-width: 0;
@@ -625,6 +667,11 @@ pre {
   padding: 4px 6px;
   height: 30px;
   text-overflow: ellipsis;
+}
+.agent-suggestions select {
+  margin-left: 0;
+  max-width: 100%;
+  flex: 1 1 150px;
 }
 .agent-composer {
   background: #fff;
@@ -666,6 +713,7 @@ pre {
 .workbench-setup,
 .workbench-confirm-actions,
 .task-steps,
+.published-summary a,
 .published-summary {
   flex-wrap: wrap;
 }
@@ -686,6 +734,23 @@ pre {
 .workbench-setup button:hover {
   background: #fff;
   border-color: #73ad97;
+}
+.progress-query {
+  position: relative;
+}
+.progress-query [role="tooltip"] {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 2;
+  pointer-events: none;
+  max-width: 100%;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px #143a261a;
+  font-size: 12px;
+  line-height: 1.7;
 }
 .quick-tasks {
   align-self: stretch;
@@ -1112,4 +1177,20 @@ pre {
   .admin a {
     transition: none;
   }
+}
+
+.report-time {
+  white-space: nowrap;
+}
+.report-details p {
+  line-height: 1.8;
+}
+.report-row > div:last-child {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.badge.pending {
+  background: #fff4de;
+  color: #8a510f;
 }

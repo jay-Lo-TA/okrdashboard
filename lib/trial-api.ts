@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "./auth";
-import { query } from "./db";
+import { query, transaction } from "./db";
+import { readAdminGraph, readReportEvidence } from "./report-evidence";
 import {
   checkedInstruction,
   instructionInput,
@@ -9,8 +10,10 @@ import {
   versionById,
 } from "./instruction-config";
 import { renderTrialPreview } from "./render";
+import { readWeek } from "./okr-week";
+import { reportPage } from "./report-page";
 import { ownerKey, type TrialJob } from "./trial-types";
-import { runSchema, type Node } from "./types";
+import { runSchema } from "./types";
 
 const submission = z
   .object({
@@ -26,12 +29,8 @@ const submission = z
   );
 
 async function targets(id: string) {
-  const [snapshot] = await query(
-    "SELECT data->'graph'->'nodes' AS nodes FROM snapshots WHERE id=$1",
-    [id],
-  );
-  if (!snapshot) throw new HttpError(404, "快照不存在");
-  return Object.values(snapshot.nodes as Record<string, Node>)
+  const graph = await transaction((c) => readAdminGraph(c, id));
+  return Object.values(graph.nodes)
     .filter((node) => node.type === "k")
     .map((node) => ({
       id: node.id,
@@ -45,21 +44,22 @@ async function targets(id: string) {
 async function enqueue(raw: unknown, adminId: string) {
   const { scope, target, draft, versionIds } = submission.parse(raw);
   const id = randomUUID();
-  const run = runSchema.parse({ ...(raw as object), workflowId: id });
-  const { snapshotId, modelId, statuses, start, end } = run;
-  const krs = await targets(snapshotId);
-  if (
-    !krs.some(
-      (k) =>
-        statuses.includes(k.status) &&
-        (scope === "kr"
-          ? k.id === target
-          : scope === "owner"
-            ? k.ownerKey === target
-            : true),
-    )
-  )
-    throw new HttpError(400, "测试范围内没有符合状态条件的 KR");
+  const request = raw as object;
+  const { modelId } = z.object({ modelId: z.uuid() }).parse(raw);
+  const range =
+    "weekVersionId" in request
+      ? z
+          .strictObject({
+            weekVersionId: z.uuid(),
+            snapshotId: z.uuid().optional(),
+            modelId: z.uuid(),
+            ...submission.shape,
+          })
+          .parse(raw)
+      : runSchema.parse({ ...request, workflowId: id });
+  const { period, legacy, purpose, snapshot } = await transaction((c) =>
+    readReportEvidence(c, range, { scope, target }),
+  );
   if (
     !(
       await query(
@@ -83,11 +83,11 @@ async function enqueue(raw: unknown, adminId: string) {
     calls: [],
   }));
   const input = {
-    snapshotId,
+    ...period,
     modelId,
-    statuses,
-    start,
-    end,
+    legacy,
+    purpose,
+    extracted: snapshot.extractedAt,
     scope,
     target,
     adminId,
@@ -146,12 +146,33 @@ export async function handleTrial(
     if (action === "preview") {
       const result = row.output.results[z.enum(["0", "1"]).parse(index)];
       if (!result?.report) throw new HttpError(404, "暂无通过校验的测试结果");
+      const { weekVersionId, snapshotId, scope, legacy } =
+        row.input as TrialJob["input"];
+      const week = weekVersionId
+        ? await transaction((c) => readWeek(c, weekVersionId))
+        : undefined;
+      if (
+        result.report.snapshotId !== snapshotId ||
+        result.report.run.weekVersionId !== weekVersionId ||
+        (week &&
+          (week.status !== "complete" ||
+            week.dueSnapshotId !== snapshotId ||
+            week.start !== result.report.run.start ||
+            week.end !== result.report.run.end))
+      )
+        throw new HttpError(409, "试跑预览与固定版本不一致");
+      const mode = week
+        ? (week.kind === "correction" ? "漏采更正" : "周五留档") +
+          " " +
+          week.id.slice(0, 8)
+        : "按日试算";
       return new Response(
         await renderTrialPreview(
           result.report,
-          row.input.scope === "meeting",
-          result.label,
+          scope === "meeting",
+          `${result.label} · ${mode} · ${legacy ? "未回填旧快照" : "快照"} ${snapshotId.slice(0, 8)}`,
           adminId,
+          reportPage(result.report, { week }),
         ),
         {
           headers: {

@@ -1,7 +1,10 @@
 import { z } from "zod";
-import { query } from "./db";
-import { statistics } from "./reports";
-import type { Graph, Node, Report } from "./types";
+import { query, transaction } from "./db";
+import { readSnapshotGraph } from "./okr-graph";
+import { readReportPage } from "./report-page";
+import { selectedStatistics } from "./reports";
+import { queryWeeks } from "./week-query";
+import type { Node } from "./types";
 
 const reference = z.string().trim().min(1);
 const scope = z.strictObject({
@@ -13,8 +16,17 @@ const published = scope.extend({
   kind: z.enum(["stats", "logs"]),
   objectiveId: reference.optional(),
   period: z
-    .strictObject({ start: z.iso.date(), end: z.iso.date() })
-    .refine(({ start, end }) => start <= end)
+    .union([
+      z
+        .strictObject({ start: z.iso.date(), end: z.iso.date() })
+        .refine((p) => p.start <= p.end),
+      z
+        .strictObject({
+          start: z.iso.datetime({ offset: true }),
+          end: z.iso.datetime({ offset: true }),
+        })
+        .refine((p) => Date.parse(p.end) - Date.parse(p.start) === 604800000),
+    ])
     .optional(),
 });
 
@@ -32,18 +44,22 @@ function select(nodes: Node[], { node, owner }: z.infer<typeof scope>) {
     if (candidates.length) nodes = candidates;
     else {
       const people = new Map<string, Node>();
+      const unlinked: Node[] = [];
       nodes = nodes.filter((n) => {
         const names = n.owner.split("；");
-        names.forEach((name, i) => {
-          if (name === owner) people.set(n.ownerIds?.[i] || name, n);
-        });
-        return names.includes(owner);
+        if (!names.includes(owner)) return false;
+        const ids = n.ownerIds?.filter((_, i) => names[i] === owner) ?? [];
+        for (const id of ids) people.set(id, n);
+        if (!ids.length) unlinked.push(n);
+        return true;
       });
-      if (people.size > 1)
-        return {
-          status: "ambiguous" as const,
-          choices: [...people.values()].map(label),
-        };
+      // A display-only search can match several nodes. When it also names
+      // a known person, keep each unverified match separately selectable.
+      if (people.size && !nodes.some((n) => n.id === node)) {
+        const choices = [...new Set([...people.values(), ...unlinked])];
+        if (choices.length > 1)
+          return { status: "ambiguous" as const, choices: choices.map(label) };
+      }
     }
   }
   if (node) {
@@ -58,30 +74,31 @@ function select(nodes: Node[], { node, owner }: z.infer<typeof scope>) {
 
 export async function queryRelations(input: z.input<typeof relations>) {
   const filter = relations.parse(input);
-  const [graph] = await query<{
-    id: string;
-    nodes: Graph["nodes"];
-    syncedAt: string;
-  }>(
-    `SELECT s.id, s.data#>'{graph,nodes}' AS nodes,
-            COALESCE(s.data#>>'{graph,snapshot,extractedAt}',s.data->>'extractedAt') AS "syncedAt"
-     FROM app_state a JOIN snapshots s ON s.id=a.snapshot_id WHERE a.id=1`,
+  const [active] = await query<{ snapshot_id: string | null }>(
+    "SELECT snapshot_id FROM app_state WHERE id=1",
   );
-  if (!graph?.nodes) return { status: "no-graph" as const };
+  const versionId = active?.snapshot_id;
+  if (!versionId) return { status: "no-graph" as const };
+  const graph = await transaction((c) =>
+    readSnapshotGraph(c, versionId, "member"),
+  );
+  if (!graph) return { status: "no-graph" as const };
   const nodes = Object.values(graph.nodes).filter((n) => n.type !== "a");
   const match = select(nodes, filter);
   if (match.status !== "ok") return match;
-  const parents = new Map<string, Node[]>();
-  for (const n of nodes)
-    for (const child of n.children)
-      parents.set(child, [...(parents.get(child) ?? []), n]);
+  const {
+    parents,
+    nodes: byId,
+    snapshot: { extractedAt: syncedAt },
+  } = graph;
   function paths(n: Node): ReturnType<typeof label>[][] {
-    const above = parents.get(n.id);
-    return above
+    const above = (parents[n.id] ?? [])
+      .map((id) => byId[id])
+      .filter((p) => p.type !== "a");
+    return above.length
       ? above.flatMap(paths).map((p) => [...p, label(n)])
       : [[label(n)]];
   }
-  const { id: versionId, syncedAt } = graph;
   return {
     status: "ok" as const,
     versionId,
@@ -102,7 +119,10 @@ export async function queryRelations(input: z.input<typeof relations>) {
   };
 }
 
-export async function queryPublished(input: z.input<typeof published>) {
+export async function queryPublished(
+  input: z.input<typeof published>,
+  now = new Date(),
+) {
   const {
     kind,
     objectiveId,
@@ -110,19 +130,66 @@ export async function queryPublished(input: z.input<typeof published>) {
     owner,
     period: requested,
   } = published.parse(input);
-  const [row] = await query<{ id: string; report: Report }>(
-    `SELECT r.id,r.data AS report
-     FROM app_state a JOIN reports r ON r.id=a.report_id WHERE a.id=1`,
-  );
+  const weekly = requested?.start.includes("T");
+  const row = await transaction(async (c) => {
+    // The current page may be a custom date report. Only D13 can authorize
+    // Friday evidence. Never pass a missing week's ID as the current pointer.
+    const current = weekly ? null : await readReportPage(c, null, "member");
+    const period = weekly ? requested : current?.data.run;
+    if (!period?.end.includes("T")) return current;
+    const local = new Date(Date.parse(period.end) + 8 * 3600000);
+    // Date.parse truncates microseconds. Neither boundary may have a fraction.
+    if (
+      local.getUTCDay() !== 5 ||
+      [period.start, period.end].some((s) => /\.0*[1-9]/.test(s))
+    )
+      return null;
+    const cutoffDate = local.toISOString().slice(0, 10);
+    const [week] = (await queryWeeks(c, { count: 1, cutoffDate }, now)).weeks;
+    if (
+      week.status !== "published" ||
+      Date.parse(week.end) !== Date.parse(period.end) ||
+      Date.parse(week.start) !== Date.parse(period.start)
+    )
+      return null;
+    const result =
+      current ?? (await readReportPage(c, week.reportId, "member"));
+    return result?.id === week.reportId &&
+      result.page.weekVersionId === week.weekVersionId
+      ? result
+      : null;
+  });
   if (!row) return { status: "no-report" as const };
-  const { id: versionId, report } = row;
+  const { id: versionId, data: report, page } = row;
   const { start, end, statuses } = report.run;
   const period = { start, end };
-  if (requested && (requested.start !== start || requested.end !== end))
+  const scoped = !!(node || owner || objectiveId);
+  const source = { type: "report", versionId, period } as const;
+  const differentDates =
+    !weekly &&
+    requested &&
+    (requested.start !== start || requested.end !== end);
+  // A report's statistics and summaries describe its original interval. Only
+  // the dated, published log entries can answer a narrower or overlapping range.
+  const covered =
+    differentDates &&
+    kind === "logs" &&
+    scoped &&
+    !start.includes("T") &&
+    !end.includes("T") &&
+    !page.weekVersionId &&
+    requested.start <= end &&
+    requested.end >= start
+      ? {
+          start: requested.start > start ? requested.start : start,
+          end: requested.end < end ? requested.end : end,
+        }
+      : undefined;
+  if (differentDates && !covered)
     return { status: "period-mismatch" as const, period };
 
-  const scoped = !!(node || owner || objectiveId);
   let { entries, missing, stats, owners: groups } = report;
+  if (page.week?.status === "gap") return { status: "no-report" as const };
   if (scoped) {
     let nodes = [...entries.map((e) => e.node), ...missing];
     if (objectiveId) {
@@ -137,24 +204,56 @@ export async function queryPublished(input: z.input<typeof published>) {
       nodes = nodes.filter(supports);
     }
     const match = select(nodes, { node, owner });
-    if (match.status !== "ok") return match;
-    const selected = Object.fromEntries(match.nodes.map((n) => [n.id, n]));
-    entries = entries.filter((e) => Object.hasOwn(selected, e.node.id));
-    missing = missing.filter((n) => Object.hasOwn(selected, n.id));
+    if (match.status === "ambiguous") return match;
+    if (match.status === "no-match" && !covered) return match;
+    const matched = match.status === "ok" ? match.nodes : [];
+    const selected = new Set(matched.map((n) => n.id));
+    entries = entries.filter((e) => selected.has(e.node.id));
+    missing = missing.filter((n) => selected.has(n.id));
     if (kind === "stats") {
       const logs = new Map(
         entries.flatMap((e) => e.logs).map((l) => [l.recordId, l]),
       );
-      ({ stats, owners: groups } = statistics(
-        { graph: { nodes: selected }, logs: [...logs.values()] },
-        report.run,
-      ));
+      ({ stats, owners: groups } = selectedStatistics(matched, [
+        ...logs.values(),
+      ]));
     }
   }
-  const source = { type: "report", versionId, period } as const;
+  if (covered)
+    return {
+      status: "matching-logs" as const,
+      covered,
+      source: { ...source, target: { type: "summary" } } as const,
+      entries: entries.flatMap(({ node, logs }) => {
+        const included = logs.filter(
+          ({ date }) => date >= covered.start && date <= covered.end,
+        );
+        return included.length
+          ? [
+              {
+                title: node.title,
+                logs: included.map(
+                  ({ recordId, date, body, author, reportedProgress }) => ({
+                    recordId,
+                    date,
+                    body,
+                    author,
+                    reportedProgress,
+                  }),
+                ),
+                source: {
+                  ...source,
+                  target: { type: "kr", id: node.id },
+                } as const,
+              },
+            ]
+          : [];
+      }),
+    };
   const base = { status: "ok", versionId, period, statuses } as const;
   const missingSource = { ...source, target: { type: "missing" } } as const;
-  if (kind === "stats")
+  if (kind === "stats") {
+    if (!stats) return { status: "no-report" as const };
     return {
       ...base,
       kind,
@@ -165,17 +264,25 @@ export async function queryPublished(input: z.input<typeof published>) {
       missing: missing.map((n) => ({ ...label(n), progress: n.progress })),
       missingOwnerCount: new Set(missing.flatMap(owners)).size,
     };
+  }
   return {
     ...base,
     kind,
     ...(scoped ? { missingSource, missing: missing.map(label) } : { stats }),
     entries: entries.map(({ node, logs, analysis, reportedProgress }) => ({
       ...label(node),
+      summary: analysis.summary,
+      changes: page.items[node.id]?.changes,
       signals: analysis.signals,
       ...(scoped && {
         progress: node.progress,
         reportedProgress,
-        logs: logs.map(({ date, author, body }) => ({ date, author, body })),
+        logs: logs.map(({ date, author, body, filledAt }) => ({
+          date,
+          author,
+          body,
+          ...(filledAt && { filledAt }),
+        })),
       }),
       source: { ...source, target: { type: "kr", id: node.id } } as const,
     })),

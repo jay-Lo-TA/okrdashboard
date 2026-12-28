@@ -1,4 +1,8 @@
-import { generate, type ReportCheckpoint } from "./reports";
+import {
+  generate,
+  type ReportCheckpoint,
+  type ReportEvidence,
+} from "./reports";
 import { decrypt, redact } from "./security";
 import { ownerKey, type TrialCall, type TrialScope } from "./trial-types";
 import type { Model, Report, Run, Snapshot, SystemInstruction } from "./types";
@@ -40,7 +44,7 @@ function selectSnapshot(
 }
 
 export async function runTrial(
-  snapshot: Snapshot,
+  snapshot: Snapshot | ReportEvidence,
   run: Run,
   model: Model,
   instruction: SystemInstruction,
@@ -55,7 +59,10 @@ export async function runTrial(
   },
 ): Promise<Report> {
   const { scope, target, checkpoint } = options;
-  const selected = selectSnapshot(snapshot, run, scope, target);
+  const selected =
+    "logs" in snapshot
+      ? selectSnapshot(snapshot, run, scope, target)
+      : snapshot;
   const key = decrypt(model.encryptedKey);
   const secrets = new Set([
     key,

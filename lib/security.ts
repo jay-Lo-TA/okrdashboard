@@ -3,6 +3,7 @@ import {
   scryptSync,
   timingSafeEqual,
   createHash,
+  createHmac,
   createCipheriv,
   createDecipheriv,
 } from "node:crypto";
@@ -24,6 +25,12 @@ function key() {
   if (!/^[a-f0-9]{64}$/i.test(s))
     throw new Error("APP_ENCRYPTION_KEY 必须是 64 位十六进制密钥");
   return Buffer.from(s, "hex");
+}
+export function signReportPreview(payload: string) {
+  return createHmac("sha256", key())
+    .update("report-preview:")
+    .update(payload)
+    .digest("hex");
 }
 export function encrypt(s: string) {
   const iv = randomBytes(12),

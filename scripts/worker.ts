@@ -1,54 +1,130 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { query, transaction, pool, configuration } from "../lib/db";
 import { client } from "../lib/feishu";
+import { writeSnapshot } from "../lib/okr-snapshot";
 import { generate, type ReportCheckpoint } from "../lib/reports";
+import { readReportEvidence } from "../lib/report-evidence";
+import { captureWeekUpdate, generateUpdate } from "../lib/week-update-content";
+import {
+  prepareWeekUpdate,
+  saveWeekUpdate,
+  validateWeekUpdate,
+} from "../lib/week-updates";
 import { runTrial } from "../lib/trial-engine";
 import type { TrialJob } from "../lib/trial-types";
 import { instructionFromConfig } from "../lib/system-instruction";
 import { dispatchScheduledReport } from "../lib/report-schedule";
+import {
+  dispatchFridayReport,
+  loadFridayReport,
+  verifyDraftBinding,
+} from "../lib/friday-reports";
+import {
+  archiveFridayRun,
+  dispatchFridaySync,
+  dispatchScheduledSync,
+  scheduledCapture,
+} from "../lib/sync-schedule";
 import { redact } from "../lib/security";
-import { runSchema } from "../lib/types";
+import { draftRunSchema } from "../lib/types";
 import type { PoolClient } from "pg";
 let stop = false;
 process.on("SIGTERM", () => (stop = true));
 process.on("SIGINT", () => (stop = true));
 let scheduling = false;
-async function checkSchedule() {
+async function checkSchedule(recover = false) {
   if (scheduling || stop) return;
   scheduling = true;
   try {
-    await dispatchScheduledReport();
-  } catch (e) {
-    console.error(
-      "定时调度失败",
-      redact(e instanceof Error ? e.message : "未知错误"),
-    );
+    for (const dispatch of [
+      () => dispatchFridaySync(undefined, recover),
+      dispatchScheduledSync,
+      dispatchFridayReport,
+      dispatchScheduledReport,
+    ]) {
+      try {
+        await dispatch();
+      } catch (e) {
+        console.error(
+          "定时调度失败",
+          redact(e instanceof Error ? e.message : "未知错误"),
+        );
+      }
+    }
   } finally {
     scheduling = false;
   }
 }
 const scheduler = setInterval(checkSchedule, 15000);
-await checkSchedule();
+await checkSchedule(true);
 
 async function syncSnapshot(
-  job: { id: string; kind: string; lease: string; input: { configId: string } },
+  job: {
+    id: string;
+    kind: string;
+    lease: string;
+    input: {
+      configId: string;
+      syncRunId?: string;
+      weekUpdate?: boolean;
+      sourceKey?: string;
+    };
+  },
   stage: (s: string) => Promise<void>,
 ) {
+  const runId = job.input.syncRunId;
+  const run = runId
+    ? await scheduledCapture(runId, job.id, job.input.configId)
+    : null;
+  async function archive(id: string, snapshotId: string) {
+    await stage("留存统计周填写情况");
+    await transaction(async (c) => {
+      await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
+      await lockClaim(c, job);
+      const week = await archiveFridayRun(c, id);
+      await finish(c, job.id, {
+        snapshotId,
+        weekVersionId: week.id,
+        weekStatus: week.status,
+      });
+    });
+    return snapshotId;
+  }
+  if (runId && run?.snapshot_id) return archive(runId, run.snapshot_id);
   const cfg = await configuration(job.input.configId, "source");
-  const snapshot = await client(cfg.data).sync(cfg.data, stage);
+  const snapshot = await client(cfg.data).sync(
+    cfg.data,
+    stage,
+    job.input.weekUpdate ? job.input.sourceKey : run?.source_key,
+  );
   const id = randomUUID();
   await transaction(async (c) => {
+    await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
     await lockClaim(c, job);
-    await c.query(
-      "INSERT INTO snapshots(id,source_config_id,data) VALUES($1,$2,$3)",
-      [id, cfg.id, snapshot],
-    );
+    const update = job.input.weekUpdate
+      ? await validateWeekUpdate(c, job.id, job.input)
+      : null;
+    await writeSnapshot(c, id, snapshot, cfg.id);
+    if (update) await captureWeekUpdate(c, job.id, id);
+    if (runId) {
+      const result = await c.query(
+        "UPDATE sync_runs SET snapshot_id=$2 WHERE job_id=$1 AND snapshot_id IS NULL AND missed_at IS NULL RETURNING id",
+        [job.id, id],
+      );
+      if (!result.rows.some((r) => r.id === runId))
+        throw new Error("同步时点已处理，请检查同步记录");
+    }
     await c.query("UPDATE app_state SET snapshot_id=$1 WHERE id=1", [id]);
     if (job.kind === "report") {
       const input = { ...job.input, snapshotId: id };
       await c.query("UPDATE jobs SET input=$2 WHERE id=$1", [job.id, input]);
-    } else await finish(c, job.id, { snapshotId: id });
+    } else if (run?.purpose !== "friday")
+      await finish(c, job.id, { snapshotId: id });
+    update?.checkCutoff();
   });
+  // Persist the capture before computing coverage so recovery never reads Feishu twice.
+  if (runId && run?.purpose === "friday") return archive(runId, id);
   return id;
 }
 
@@ -93,10 +169,25 @@ function checkpoint(
 const needsSync = (row: "waiting" | "running") =>
   `(${row}.kind='sync' OR (${row}.input @> '{"syncBefore":true}' AND NOT (${row}.input ? 'snapshotId')))`;
 
+async function loadDateReport(input: unknown) {
+  const run = draftRunSchema.parse(input);
+  const { snapshot } = await transaction((c) => readReportEvidence(c, run));
+  const m = await configuration(run.modelId, "model"),
+    w = await configuration(run.workflowId, "workflow");
+  return {
+    snapshot,
+    run,
+    model: m.data,
+    instruction: instructionFromConfig(w.data),
+    version: w.version,
+  };
+}
+
 while (!stop) {
-  await query(
-    "UPDATE jobs SET status='interrupted',error='Worker 中断，请重新运行',finished_at=now() WHERE status='running' AND heartbeat_at < now()-interval '2 minutes'",
+  const interrupted = await query(
+    "UPDATE jobs SET status='interrupted',error='Worker 中断，请重新运行',finished_at=now() WHERE status='running' AND heartbeat_at < now()-interval '2 minutes' RETURNING id",
   );
+  if (interrupted.length) await checkSchedule();
   const job = await transaction(async (c) => {
     // Serialize claiming sync stages across manual, combined and scheduled jobs.
     await c.query("SELECT pg_advisory_xact_lock(726453)");
@@ -108,7 +199,9 @@ while (!stop) {
            SELECT 1 FROM jobs running WHERE running.status='running' AND ${needsSync("running")}
          ))
          ORDER BY waiting.created_at FOR UPDATE SKIP LOCKED LIMIT 1)
-       RETURNING *,started_at::text AS lease`,
+       RETURNING *,started_at::text AS lease,
+         EXISTS(SELECT FROM friday_drafts WHERE job_id=jobs.id) AS weekly,
+         EXISTS(SELECT FROM okr_week_updates WHERE job_id=jobs.id) AS week_update`,
       )
     ).rows[0];
   });
@@ -135,11 +228,51 @@ while (!stop) {
         { id: job.id, kind: job.kind, lease: job.lease, input: job.input },
         stage,
       );
+    } else if (job.week_update || job.input.weekUpdate) {
+      if (!job.input.snapshotId) {
+        await prepareWeekUpdate(job.id, job.input);
+        await stage("同步飞书数据");
+        job.input.snapshotId = await syncSnapshot(job, stage);
+      }
+      const { base, baseId, manual, delta, config } = await prepareWeekUpdate(
+        job.id,
+        job.input,
+      );
+      const result =
+        delta && config
+          ? await generateUpdate(
+              base,
+              baseId,
+              delta,
+              manual,
+              config,
+              stage,
+              checkpoint(job),
+            )
+          : null;
+      await transaction(async (c) => {
+        await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
+        await lockClaim(c, job);
+        const { output, checkCutoff } = await saveWeekUpdate(
+          c,
+          job.id,
+          job.input,
+          result,
+        );
+        await finish(c, job.id, output);
+        checkCutoff();
+      });
     } else if (job.kind === "trial") {
-      const [snapshot] = await query("SELECT data FROM snapshots WHERE id=$1", [
-        job.input.snapshotId,
-      ]);
-      if (!snapshot) throw new Error("测试快照不存在");
+      const input: TrialJob["input"] = job.input;
+      const { snapshot, period } = await transaction((c) =>
+        readReportEvidence(c, input, input),
+      );
+      if (
+        Object.entries(period).some(
+          ([key, value]) => !isDeepStrictEqual(value, job.input[key]),
+        )
+      )
+        throw new Error("测试与原快照或留档版本不一致");
       const model = await configuration(job.input.modelId, "model");
       const results: TrialJob["results"] = job.output.results;
       const persist = async () => {
@@ -157,10 +290,14 @@ while (!stop) {
         if (result.report) continue;
         delete result.error;
         const variant = job.input.variants[index];
-        const run = runSchema.parse({ ...job.input, workflowId: variant.id });
+        const run = {
+          ...period,
+          modelId: input.modelId,
+          workflowId: variant.id,
+        };
         try {
           result.report = await runTrial(
-            snapshot.data,
+            snapshot,
             run,
             model.data,
             variant.instruction,
@@ -188,36 +325,37 @@ while (!stop) {
         await finish(c, job.id, { results });
       });
     } else {
-      if (job.input.syncBefore && !job.input.snapshotId) {
+      const weekly = job.weekly || job.input.weekVersionId;
+      if (!weekly && job.input.syncBefore && !job.input.snapshotId) {
         await stage("同步飞书数据");
         job.input.snapshotId = await syncSnapshot(
           { id: job.id, kind: job.kind, lease: job.lease, input: job.input },
           stage,
         );
       }
-      const run = runSchema.parse(job.input);
-      const [s] = await query("SELECT * FROM snapshots WHERE id=$1", [
-        job.input.snapshotId,
-      ]);
-      if (!s) throw new Error("输入快照不存在");
-      const m = await configuration(job.input.modelId, "model"),
-        w = await configuration(job.input.workflowId, "workflow");
+      const { snapshot, run, model, instruction, version } = weekly
+        ? await loadFridayReport(job.id, job.input)
+        : await loadDateReport(job.input);
       const report = await generate(
-          s.data,
+          snapshot,
           run,
-          m.data,
-          instructionFromConfig(w.data),
-          w.version,
+          model,
+          instruction,
+          version,
           stage,
           fetch,
           checkpoint(job),
         ),
         id = randomUUID();
       await transaction(async (c) => {
+        if (job.input.ruleNumber)
+          await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
         await lockClaim(c, { id: job.id, lease: job.lease });
+        if (job.input.ruleNumber)
+          await verifyDraftBinding(c, job.id, job.input);
         await c.query(
-          "INSERT INTO reports(id,job_id,snapshot_id,data) VALUES($1,$2,$3,$4)",
-          [id, job.id, s.id, report],
+          "INSERT INTO reports(id,job_id,snapshot_id,data,week_version_id) VALUES($1,$2,$3,$4,$5)",
+          [id, job.id, run.snapshotId, report, job.input.weekVersionId],
         );
         await finish(c, job.id, { reportId: id });
       });
@@ -232,6 +370,7 @@ while (!stop) {
   } finally {
     clearInterval(heartbeat);
   }
+  if (job.kind === "sync") await checkSchedule();
 }
 clearInterval(scheduler);
 await pool.end();

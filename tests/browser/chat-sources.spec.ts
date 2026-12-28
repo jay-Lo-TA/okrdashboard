@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import type { APIRequestContext } from "@playwright/test";
 import { Client } from "pg";
+import { weeklySnapshot, weeklySource } from "../database-fixtures";
+import { normalize, sourceKey, type RecordRow } from "../../lib/feishu";
+import { writeSnapshot } from "../../lib/okr-snapshot";
+import { archiveWeek, correctWeek } from "../../lib/okr-week";
+import { fridayPeriod } from "../../lib/schedule-time";
 import {
   mockModel,
   modelInput,
@@ -105,6 +110,10 @@ test.beforeAll(async ({ request, baseURL }) => {
     "INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3),($4,$2,$5)",
     [reportId, graphId, report, draftId, draft],
   );
+  await db.query(
+    "INSERT INTO publications(id,report_id,admin_id) SELECT $1,$2,id FROM admins WHERE role='admin' LIMIT 1",
+    [randomUUID(), reportId],
+  );
   restore = await startChatModel(baseURL!, async (input, res) => {
     calls.push(input);
     const plans: Record<string, unknown> = {
@@ -129,7 +138,7 @@ test.beforeAll(async ({ request, baseURL }) => {
         input.phase === "plan"
           ? input.question.endsWith("共享 KR 的风险")
             ? { kind: "logs", node: "共享 KR" }
-            : plans[input.question]
+            : (plans[input.question] ?? { kind: "weeks" })
           : "个人回答 https://model.invalid/preview\n" +
               "本轮说明\n".repeat(25),
       ).text(),
@@ -152,6 +161,7 @@ test.afterAll(async () => {
   await restore?.();
   if (previous) {
     await revert();
+    await db.query("DELETE FROM publications WHERE report_id=$1", [reportId]);
     await db.query("DELETE FROM reports WHERE id IN ($1,$2)", [
       reportId,
       draftId,
@@ -492,5 +502,315 @@ test("停用对话模型后仍能查历史和两个来源，导出与匿名入�
     await db.query("UPDATE app_state SET chat_model_id=$1 WHERE id=1", [
       chat_model_id,
     ]);
+  }
+});
+
+test("周来源固定发布与筛选，返回原消息，换号、伪造和撤权不回放旧证据", async ({
+  page,
+  baseURL,
+  context,
+}) => {
+  await registerMember(page.request, baseURL!, "weekly-" + randomUUID());
+  const config = randomUUID();
+  const source = structuredClone(weeklySource);
+  source.tables.logs.fields.filledAt = {
+    id: "filledAt",
+    type: 5,
+    verifiedFirstFill: true,
+  };
+  const key = sourceKey(source, config);
+  const first = "2026-12-11",
+    second = "2026-12-18";
+  const snapshots: string[] = [];
+  async function capture(date: string, correction = false) {
+    const raw = weeklySnapshot(date === second ? 2 : 1).raw as Record<
+      string,
+      RecordRow[]
+    >;
+    for (const { fields } of raw.logs) fields.filledAt = fields.date;
+    if (correction)
+      raw.logs = [
+        {
+          record_id: "omitted",
+          fields: {
+            filledAt: first + "T06:58:00+08:00",
+            body: "更正补入原文",
+            krIds: ["C"],
+          },
+        },
+      ];
+    const snap = normalize(source, raw, {});
+    snap.sourceKey = key;
+    snap.graph.snapshot.readStartedAt =
+      date + (correction ? "T06:59:00" : "T07:00:00") + "+08:00";
+    snap.graph.snapshot.extractedAt = snap.extractedAt =
+      date + (correction ? "T06:59:00" : "T07:05:00") + "+08:00";
+    const id = randomUUID();
+    snapshots.push(id);
+    await writeSnapshot(db, id, snap, config);
+    return id;
+  }
+  async function draft(weekVersionId: string, cutoffDate = first) {
+    const id = randomUUID();
+    await db.query(
+      "INSERT INTO reports(id,snapshot_id,week_version_id,data) SELECT $1,due_snapshot_id,id,$3 FROM okr_week_versions WHERE id=$2",
+      [
+        id,
+        weekVersionId,
+        { run: fridayPeriod(cutoffDate), focus: ["未复核内容"] },
+      ],
+    );
+    return id;
+  }
+  async function publish(id: string, at: string) {
+    await db.query(
+      `INSERT INTO publications(id,report_id,week_version_id,admin_id,reviewer_id,created_at,reviewed_at,preview_hash,publication_order)
+       SELECT $1,r.id,r.week_version_id,a.id,a.id,$3,$3,'mock',(SELECT coalesce(max(publication_order),0)+1 FROM publications)
+       FROM reports r,admins a WHERE r.id=$2 AND a.role='admin' LIMIT 1`,
+      [randomUUID(), id, at],
+    );
+  }
+  try {
+    await db.query("BEGIN");
+    await db.query(
+      "INSERT INTO configurations(id,kind,name,version,data) VALUES($1,'source','测试周来源',1,'{}')",
+      [config],
+    );
+    await db.query(
+      "INSERT INTO sync_schedule(purpose,source_key,config_id) VALUES('friday',$1,$2)",
+      [key, config],
+    );
+    const original = await archiveWeek(db, {
+      snapshotId: await capture(first),
+      sourceKey: key,
+      cutoffDate: first,
+    });
+    const originalId = await draft(original.id);
+    await publish(originalId, first + "T08:00:00+08:00");
+    const nextSnapshot = await capture(second);
+    const next = await archiveWeek(db, {
+      snapshotId: nextSnapshot,
+      sourceKey: key,
+      cutoffDate: second,
+    });
+    const nextId = await draft(next.id, second);
+    const correction = await correctWeek(db, {
+      versionId: original.id,
+      evidenceSnapshotId: await capture(first, true),
+    });
+    expect(correction.stats?.filled).toBe(3);
+    const correctedId = await draft(correction.id);
+    await db.query("COMMIT");
+
+    await page.setViewportSize({ width: 390, height: 720 });
+    await page.goto("/");
+    const question = "私人核对 2026-12-11 截止哪些 KR 没填";
+    const link = await ask(page, question, 1);
+    const home = page.url();
+    const firstAnswer = page.locator(".assistant").first();
+    const missing = firstAnswer.getByRole("link");
+    const target = new URL((await link.getAttribute("href"))!, home);
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      view: "report",
+      section: "weeks",
+      cutoffDate: first,
+      reportId: originalId,
+      weekVersionId: original.id,
+      kind: "missing",
+      krId: "C",
+    });
+    await expect(firstAnswer).toContainText("2/3，66.7%");
+    await expect(missing).toContainText(/未填.*结果 C.*2026-12-11 07:00/);
+    await missing.press("Enter");
+    const summary = page.locator("#week-summary");
+    const kr = page.locator('#week-roster [data-kr-id="C"]');
+    const back = page.getByRole("link", { name: "返回对话" });
+    await expect(kr).toBeFocused();
+    await expect(summary).toContainText(
+      /2026-12-11 07:05:00.*2026-12-11 08:00:00.*66.7%/s,
+    );
+    await expect(page.locator("#week-roster [data-log-id]")).toHaveCount(0);
+    await back.press("Enter");
+    await expect(page).toHaveURL(home);
+    await expect(missing).toBeFocused();
+    await ask(page, "只看研发部门呢", 1);
+    await expect(link).toHaveAttribute("href", /dept=%E7%A0%94%E5%8F%91/);
+    await link.click();
+    await expect(kr).toBeFocused();
+    await expect(summary).toContainText("50.0%");
+    await back.click();
+    await ask(page, "那周哪些 KR 已填", 1);
+    await expect(link).toHaveAttribute("href", /kind=filled/);
+    await link.click();
+    await expect(page.locator('#week-roster [data-kr-id="A"]')).toBeFocused();
+    await expect(page.locator("#week-roster [data-log-id]")).toHaveCount(3);
+    await back.click();
+    await ask(page, "那周 A 的日志原文", 3);
+    await expect(link.nth(1)).toContainText("2026-12-06 10:00:00");
+    await expect(link.nth(2)).toContainText("2026-12-11 06:59:59.999");
+    const id = await page.locator(".assistant").last().getAttribute("id");
+    await db.query("BEGIN");
+    // Several meeting items can cite the very same KR and log.
+    await db.query(
+      "UPDATE chat_messages SET sources=sources||sources WHERE id=$1",
+      [id!.slice("message-".length)],
+    );
+    await db.query("UPDATE app_state SET snapshot_id=$1 WHERE id=1", [
+      nextSnapshot,
+    ]);
+    await db.query("COMMIT");
+    await page.reload();
+    await expect(link).toHaveCount(3);
+    await ask(page, "那周只看负责人联合负责人的填写率", 1);
+    await expect(link).toHaveAttribute(
+      "href",
+      /kind=all&owner=person%3Ap3&dept=/,
+    );
+    await link.click();
+    await expect(page.locator('#week-view [name="owner"]')).toHaveValue(
+      "person:p3",
+    );
+    await expect(page.locator('#week-view [name="dept"]')).toHaveValue("研发");
+    await back.click();
+    await ask(page, "那周空部门的填写率", 1);
+    await expect(link).toHaveAttribute("href", /dept=$/);
+    await link.click();
+    await expect(summary).toContainText("无应填");
+    await back.click();
+    await missing.click();
+    await expect(kr).toBeFocused();
+    await expect(summary).toContainText("66.7%");
+    await expect(page.locator("#week-view")).not.toContainText(
+      /更正补入原文|未复核内容/,
+    );
+    const draftLink = new URL(target);
+    draftLink.searchParams.set("reportId", correctedId);
+    draftLink.searchParams.set("weekVersionId", correction.id);
+    await page.goto(draftLink.href);
+    await expect(page.locator("#week-view")).toContainText("来源已失效");
+    await expect(page.locator("body")).not.toContainText("更正补入原文");
+    await back.click();
+    await expect(missing).toBeFocused();
+    await db.query("BEGIN");
+    await publish(nextId, second + "T08:00:00+08:00");
+    await publish(correctedId, second + "T09:00:00+08:00");
+    await db.query("COMMIT");
+    await ask(page, "周五七点整的 C 为什么没算进 12 月 11 日这期", 1);
+    const evidence = new URL((await link.getAttribute("href"))!, home);
+    expect(Object.fromEntries(evidence.searchParams)).toEqual({
+      view: "report",
+      section: "weeks",
+      cutoffDate: second,
+      reportId: nextId,
+      weekVersionId: next.id,
+      kind: "logs",
+      krId: "C",
+      logId: "cutoff",
+    });
+    await link.press("Enter");
+    const log = page.locator('#week-roster [data-log-id="cutoff"]');
+    await expect(log).toBeFocused();
+    await expect(log).toContainText(/2026-12-11 07:00:00.*七点后开始复测/s);
+    await expect(summary).toContainText("100.0%");
+    await back.click();
+    await missing.click();
+    await page.reload();
+    await expect(kr).toBeFocused();
+    await expect(summary).toContainText(/历史发布版.*66.7%/s);
+    await page.goto(
+      "/dashboard?view=report&version=" + originalId + "&anchor=report-kr-A",
+    );
+    await expect(page.locator('#week-roster [data-kr-id="A"]')).toBeFocused();
+    await expect(summary).toContainText(/历史发布版.*66.7%/s);
+    expect(Object.fromEntries(new URL(page.url()).searchParams)).toMatchObject({
+      reportId: originalId,
+      weekVersionId: original.id,
+      cutoffDate: first,
+      kind: "filled",
+      krId: "A",
+    });
+    await back.click();
+    await expect(missing).toBeFocused();
+    await expect(missing).toBeInViewport();
+    await expect(page.locator("body")).not.toContainText("更正补入原文");
+    await db.query("BEGIN");
+    await db.query("DELETE FROM publications WHERE report_id=$1", [originalId]);
+    await db.query("COMMIT");
+    await missing.click();
+    const view = page.locator("#week-view");
+    await expect(view).toContainText("来源已失效");
+    await expect(view).not.toContainText(/100.0%|更正补入原文|未复核内容/);
+    await view.getByRole("button", { name: "查看最近 12 期" }).click();
+    await expect(page.locator("#week-axis button")).toHaveCount(12);
+    await back.click();
+    await expect(firstAnswer).toContainText("来源已失效");
+    await expect(missing).toHaveAttribute(
+      "href",
+      "/dashboard?view=report&section=weeks",
+    );
+    await expect(page.getByRole("log")).not.toContainText(/66.7%|联合验证/);
+    await expect(link).toHaveAttribute(
+      "href",
+      evidence.pathname + evidence.search,
+    );
+
+    await signIn(page.request, baseURL!, "member-b");
+    await page.goto(evidence.href);
+    await expect(log).toBeFocused();
+    await expect(back).toHaveAttribute("href", "/");
+    await page.goto(home);
+    await expect(page).toHaveURL("/");
+    await expect(page.locator("body")).not.toContainText(question);
+    const forged = new URL(evidence);
+    forged.searchParams.set("krId", "A");
+    await page.goto(forged.href);
+    await expect(view).toContainText("没有匹配");
+    await expect(view).not.toContainText("七点后开始复测");
+    forged.searchParams.set("reportId", draftId);
+    await page.goto(forged.href);
+    await expect(view).toContainText("来源已失效");
+    await expect(page.locator("body")).not.toContainText(
+      /未发布的填报|未复核内容/,
+    );
+    await page.goto("about:blank");
+    await context.clearCookies();
+    await page.goto(evidence.href);
+    await expect(page).toHaveURL(/\/login\?/);
+    await expect(view).toHaveCount(0);
+  } finally {
+    await db.query("ROLLBACK");
+    await db.query("BEGIN");
+    await revert();
+    await db.query(
+      "DELETE FROM publications WHERE report_id IN (SELECT id FROM reports WHERE snapshot_id=ANY($1))",
+      [snapshots],
+    );
+    await db.query("DELETE FROM reports WHERE snapshot_id=ANY($1)", [
+      snapshots,
+    ]);
+    await db.query("DELETE FROM sync_schedule WHERE config_id=$1", [config]);
+    for (const table of ["okr_week_hits", "okr_week_logs", "okr_week_krs"])
+      await db.query(
+        `DELETE FROM ${table} WHERE version_id IN (SELECT id FROM okr_week_versions WHERE source_key=$1)`,
+        [key],
+      );
+    await db.query("DELETE FROM okr_week_versions WHERE source_key=$1", [key]);
+    for (const table of [
+      "okr_log_authors",
+      "okr_log_krs",
+      "okr_node_people",
+      "okr_edges",
+      "okr_logs",
+      "okr_nodes",
+      "okr_people",
+      "okr_snapshots",
+    ])
+      await db.query(`DELETE FROM ${table} WHERE snapshot_id=ANY($1)`, [
+        snapshots,
+      ]);
+    await db.query("DELETE FROM okr_entities WHERE source_key=$1", [key]);
+    await db.query("DELETE FROM snapshots WHERE id=ANY($1)", [snapshots]);
+    await db.query("DELETE FROM configurations WHERE id=$1", [config]);
+    await db.query("COMMIT");
   }
 });

@@ -50,6 +50,14 @@ function expired() {
   );
 }
 
+export function requestId() {
+  // getRandomValues also works when the dashboard is accessed over a local HTTP address.
+  const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`;
+}
+
 export async function sessionFetch(url, options = {}) {
   const response = await fetch(url, { ...options, cache: "no-store" });
   if (response.status === 401) expired();
@@ -63,10 +71,17 @@ export async function signOut() {
 }
 
 export function watchSession(id, role) {
-  const back = document.querySelector(".chat-link");
-  if (back) {
-    const position = readPosition(id);
-    if (position)
+  const position = readPosition(id);
+  if (position) {
+    let back = document.querySelector(".chat-link");
+    const bar = document.querySelector(".preview-bar");
+    if (bar && location.hash.startsWith("#report-kr-")) {
+      back = document.createElement("a");
+      back.className = "chat-link";
+      back.textContent = "返回对话";
+      bar.prepend(back);
+    }
+    if (back)
       back.href =
         "/?conversation=" + encodeURIComponent(position.conversationId);
   }

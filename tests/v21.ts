@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import type { PGlite } from "@electric-sql/pglite";
 import { editFocus, focusChanges } from "../lib/meeting-focus";
 import { generate } from "../lib/reports";
 import { encrypt, hashPassword } from "../lib/security";
@@ -14,10 +13,19 @@ export const v21Migrations = [
   "004_report_focus_edits.sql",
 ];
 
-export async function seedV21(db: PGlite) {
+export type FixtureDatabase = {
+  transaction(
+    fn: (tx: {
+      exec(sql: string): Promise<unknown>;
+      query(sql: string, values?: unknown[]): Promise<unknown>;
+    }) => Promise<void>,
+  ): Promise<void>;
+  query<T extends Record<string, unknown>>(sql: string): Promise<{ rows: T[] }>;
+};
+
+export async function seedV21(db: FixtureDatabase, password = randomUUID()) {
   const adminId = randomUUID();
   const username = "legacy-admin";
-  const password = randomUUID();
   const passwordHash = hashPassword(password);
   const publishedId = randomUUID();
   const revisedId = randomUUID();

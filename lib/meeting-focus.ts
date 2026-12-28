@@ -4,7 +4,7 @@ import {
   meetingForReport,
   focusKeys,
 } from "../public/meeting-focus.js";
-import type { Report, Node } from "./types";
+import type { Report, StoredReport, Node } from "./types";
 export { focusKeys, focusLabels } from "../public/meeting-focus.js";
 export const meetingItemSchema = z.object({
   text: z.string().trim().min(1).max(2000),
@@ -24,10 +24,19 @@ export type MeetingItem = {
   manual?: boolean;
 };
 export type MeetingFocus = Record<(typeof focusKeys)[number], MeetingItem[]>;
+export const meetingColumns = ["risks", "resources", "changes"] as const;
+export function manualItems(texts: string[]): MeetingItem[] {
+  return texts.map((text) => ({
+    text,
+    manual: true,
+    krIds: [],
+    evidenceIds: [],
+  }));
+}
 export function missingFocus(nodes: Node[]): MeetingItem[] {
   return computeMissing(nodes);
 }
-export function editableFocus(report: Report): MeetingFocus {
+export function editableFocus(report: StoredReport): MeetingFocus {
   return meetingForReport(report);
 }
 export const focusEditSchema = z.object(
@@ -66,7 +75,7 @@ export function editFocus(
     sourceReportId: sourceId,
   };
 }
-export function focusChanges(before: Report, after: Report) {
+export function focusChanges(before: StoredReport, after: StoredReport) {
   const previous = editableFocus(before),
     next = editableFocus(after);
   return Object.fromEntries(

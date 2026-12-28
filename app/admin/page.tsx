@@ -11,6 +11,9 @@ import { sessionFetch, signOut, watchSession } from "../../public/session.js";
 import { reportPeriod } from "../../lib/schedule-time";
 import { ModelOptions, SelectField, StatusChecks } from "./fields";
 import { ReportScheduleForm } from "./report-schedule";
+import type { ReportRow } from "./report-details";
+import { ReportHistory, WeekPublications } from "./report-history";
+import { WeekManagement, type RuleState } from "./week-management";
 import { Workbench, type Job } from "./workbench";
 import { Icon } from "./icons";
 import {
@@ -49,6 +52,7 @@ const fieldNames: Record<string, string> = {
   name: "姓名",
   account: "账号",
   date: "填报日期",
+  filledAt: "首次有效填写时间（可选）",
   author: "实际填报人",
   body: "进展说明",
   reportedProgress: "日志自报进度",
@@ -113,10 +117,12 @@ export default function Admin() {
     [jobs, setJobs] = useState<Job[]>([]),
     [members, setMembers] = useState<Member[]>([]),
     [snapshots, setSnapshots] = useState<Row[]>([]),
-    [reports, setReports] = useState<Row[]>([]);
+    [reports, setReports] = useState<ReportRow[]>([]);
   const [savedSource, setSavedSource] = useState<Row>(initialSource);
   const [sourceRecord, setSourceRecord] = useState<Row | null>(null);
   const [stale, setStale] = useState(false);
+  const [retryTarget, setRetryTarget] = useState<string>();
+  const [rules, setRules] = useState<RuleState | null>(null);
   const [sourceVersions, setSourceVersions] = useState<
     { id: string; name: string; version: number; statuses?: string[] }[]
   >([]);
@@ -215,6 +221,7 @@ export default function Admin() {
         },
       },
       { path: "jobs", label: "任务", apply: (value: Job[]) => setJobs(value) },
+      { path: "week-rules", label: "统计周规则", apply: setRules },
       {
         path: "snapshots",
         label: "快照",
@@ -229,7 +236,7 @@ export default function Admin() {
       {
         path: "reports",
         label: "报告",
-        apply: (value: Row[]) => setReports(value),
+        apply: (value: ReportRow[]) => setReports(value),
       },
     ];
     const results = await Promise.allSettled(
@@ -280,7 +287,8 @@ export default function Admin() {
       if (openHistory) setTab("同步记录");
     }, "同步任务已排队");
   }
-  function openTab(next: string) {
+  function openTab(next: string, retryJobId?: string) {
+    setRetryTarget(retryJobId);
     setTab(next);
     setError("");
     setMessage("");
@@ -316,6 +324,7 @@ export default function Admin() {
     const stopWatching = watchSession(user.id, user.role);
     let stopped = false,
       inflight = false,
+      lastReports = 0,
       lastOutputs = "";
     async function refresh(force = false) {
       if (inflight) return;
@@ -341,11 +350,17 @@ export default function Admin() {
             lastOutputs = outputs;
             setSnapshots(sn);
             setReports(r);
+            lastReports = Date.now();
             setRun((old) => ({
               ...old,
               snapshotId: old.snapshotId || sn[0]?.id || "",
             }));
           }
+        } else if (Date.now() - lastReports >= 15000) {
+          // A revision or publication has no new worker job.
+          const r = await api("admin/reports");
+          if (!stopped) setReports(r);
+          lastReports = Date.now();
         }
         if (!stopped) {
           setJobs(rows);
@@ -505,16 +520,9 @@ export default function Admin() {
                   statuses?: string[];
                 }[]
               }
-              reports={reports.map((r) => ({
-                id: r.id,
-                published: r.published,
-                was_published: r.was_published,
-                run: r.run,
-                created_at: r.created_at,
-                model: r.model,
-                stats: r.stats,
-              }))}
+              reports={reports}
               jobs={jobs}
+              weeklyActive={!!rules?.latest}
               sourceStatuses={sourceStatuses}
               sourceVersions={sourceVersions}
               busy={busy}
@@ -599,7 +607,10 @@ export default function Admin() {
                       "Base / Wiki 链接",
                       source.url,
                       (v) => {
-                        setSource({ ...source, url: v });
+                        const next = structuredClone(source);
+                        delete next.tables.logs.fields.filledAt
+                          ?.verifiedFirstFill;
+                        setSource({ ...next, url: v });
                         setCatalog(null);
                       },
                       "url",
@@ -675,9 +686,11 @@ export default function Admin() {
                             ))}
                           </SelectField>
                         ) : (
-                          input("数据表", table.id, (id) =>
-                            update({ ...table, id }),
-                          )
+                          input("数据表", table.id, (id) => {
+                            const fields = structuredClone(table.fields);
+                            delete fields.filledAt?.verifiedFirstFill;
+                            update({ ...table, id, fields });
+                          })
                         )}
                         <SelectField
                           label={
@@ -727,7 +740,11 @@ export default function Admin() {
                                   </option>
                                 )}
                               {remote?.fields.map((f: Row) => (
-                                <option key={f.field_id} value={f.field_id}>
+                                <option
+                                  key={f.field_id}
+                                  value={f.field_id}
+                                  disabled={key === "filledAt" && f.type !== 5}
+                                >
                                   {f.field_name} · 类型 {f.type}
                                 </option>
                               ))}
@@ -735,6 +752,29 @@ export default function Admin() {
                           </label>
                         ))}
                       </div>
+                      {role === "logs" && table.fields.filledAt && (
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={
+                              table.fields.filledAt.verifiedFirstFill === true
+                            }
+                            onChange={(e) =>
+                              update({
+                                ...table,
+                                fields: {
+                                  ...table.fields,
+                                  filledAt: {
+                                    ...table.fields.filledAt,
+                                    verifiedFirstFill: e.target.checked,
+                                  },
+                                },
+                              })
+                            }
+                          />
+                          已核实此字段记录首次写入有效正文的时刻，精确到秒或更细，时区明确，建空行和后续编辑不会改变归期。此字段只用于旧版留档，新规则按飞书记录创建时间统计。
+                        </label>
+                      )}
                       {remote?.preview && (
                         <details>
                           <summary>查看数据预览（最多 3 条）</summary>
@@ -752,23 +792,76 @@ export default function Admin() {
               <div className="section-heading">
                 <div>
                   <h2>同步记录</h2>
-                  <p>完整校验后发布关系图；失败保留上一份成功快照。</p>
+                  <p>
+                    完整校验后发布关系图，失败保留上一份成功快照。
+                    {rules?.latest &&
+                      "「手动拉取数据」使用最新保存的配置，「立即同步」使用每日任务绑定的配置。"}
+                  </p>
                 </div>
                 <button disabled={busy} onClick={() => sync()}>
                   手动拉取数据
                 </button>
               </div>
-              <JobList jobs={jobs.filter((j) => j.kind === "sync")} />
+              <WeekManagement
+                rules={rules}
+                setRules={setRules}
+                statuses={sourceStatuses}
+                retryTarget={retryTarget}
+                models={models.map(({ id, name, version }) => ({
+                  id,
+                  name,
+                  version,
+                }))}
+                instruction={instructionRecord || undefined}
+                source={
+                  sourceRecord && sourceLoaded
+                    ? {
+                        id: sourceRecord.id,
+                        name: sourceRecord.name,
+                        version: sourceRecord.version,
+                      }
+                    : null
+                }
+                request={api}
+                reports={reports}
+              />
+              {rules?.latest && <h3>其他同步记录</h3>}
+              <JobList
+                jobs={jobs.filter(
+                  (j) =>
+                    j.kind === "sync" && !(rules?.latest && j.input?.purpose),
+                )}
+              />
               <h3>已保存快照</h3>
               <div className="panel">
                 {snapshots.length ? (
                   snapshots.map((s) => (
-                    <p key={s.id}>
-                      <b>{new Date(s.created_at).toLocaleString("zh-CN")}</b> ·{" "}
-                      {s.id}
-                      <br />
-                      <span className="muted">{s.source}</span>
-                    </p>
+                    <div key={s.id}>
+                      <p>
+                        <b>
+                          {new Date(s.created_at).toLocaleString("zh-CN", {
+                            timeZone: "Asia/Shanghai",
+                          })}
+                        </b>{" "}
+                        · {s.id}
+                        <br />
+                        <span className="muted">{s.source}</span>
+                      </p>
+                      {!rules?.latest && s.time_gaps && (
+                        <details>
+                          <summary>
+                            {s.time_gaps.count} 条非空日志的周五 07:00
+                            统计归期待核实
+                          </summary>
+                          {s.time_gaps.reasons.join("、")}
+                          。按业务日期提示需核对的截止日为
+                          {s.time_gaps.cutoffs
+                            .map((day: string | null) => day || "日期缺失")
+                            .join("、")}
+                          。 补填可能影响其他期次。按日报告仍可用。
+                        </details>
+                      )}
+                    </div>
                   ))
                 ) : (
                   <p>暂无快照。</p>
@@ -1170,45 +1263,22 @@ export default function Admin() {
               />
               <JobList
                 jobs={jobs.filter((j) => j.kind === "report")}
+                reports={reports}
                 busy={busy}
                 onRetry={retry}
+                onWeeklyRetry={
+                  rules?.latest ? (id) => openTab("同步记录", id) : undefined
+                }
               />
+              {rules?.latest && rules.sourceKey && (
+                <WeekPublications sourceKey={rules.sourceKey} request={api} />
+              )}
               <h3>报告版本</h3>
-              <div className="panel">
-                {reports.length ? (
-                  reports.map((r) => (
-                    <div className="row" key={r.id}>
-                      <div>
-                        <b>
-                          {r.run.start} — {r.run.end}
-                        </b>
-                        <p className="muted">
-                          {r.edited_at ? "人工编辑稿 · " : ""}
-                          {r.stats.total} 条 KR · {r.stats.filled} 已填 ·{" "}
-                          {r.model}
-                          {r.instruction_version &&
-                            ` · 系统指令 v${r.instruction_version}`}
-                          <br />
-                          {r.id}
-                        </p>
-                      </div>
-                      <div>
-                        <a
-                          className="button secondary"
-                          href={"/preview/" + r.id}
-                        >
-                          预览报告
-                        </a>
-                        {r.published && (
-                          <span className="badge succeeded">当前已发布</span>
-                        )}
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <p>暂无报告。完成数据同步、模型与系统指令配置后即可生成。</p>
-                )}
-              </div>
+              <ReportHistory
+                key={reports.at(-1)?.id}
+                reports={reports}
+                request={api}
+              />
             </>
           )}
         </main>
@@ -1218,12 +1288,16 @@ export default function Admin() {
 }
 function JobList({
   jobs,
+  reports,
   busy,
   onRetry,
+  onWeeklyRetry,
 }: {
   jobs: Row[];
+  reports?: ReportRow[];
   busy?: boolean;
   onRetry?: (id: string) => void;
+  onWeeklyRetry?: (id: string) => void;
 }) {
   const names: Record<string, string> = {
     queued: "排队中",
@@ -1234,7 +1308,7 @@ function JobList({
   };
   return (
     <div className="panel table-wrap">
-      <table>
+      <table className={onRetry ? "report-jobs" : undefined}>
         <thead>
           <tr>
             <th>创建时间</th>
@@ -1248,37 +1322,67 @@ function JobList({
         <tbody>
           {jobs.map((j) => (
             <tr key={j.id}>
-              <td>{new Date(j.created_at).toLocaleString("zh-CN")}</td>
-              <td>{j.input?.scheduledAt ? "定时" : "手动"}</td>
-              <td>
+              <td data-label="创建时间">
+                {new Date(j.created_at).toLocaleString("zh-CN", {
+                  timeZone: "Asia/Shanghai",
+                })}
+              </td>
+              <td data-label="触发方式">
+                {j.input?.weekVersionId
+                  ? j.input.weekUpdate
+                    ? "周日志更新"
+                    : onWeeklyRetry
+                      ? "周日志"
+                      : "周五周报"
+                  : j.input?.purpose === "friday"
+                    ? "周五采集"
+                    : j.input?.scheduledAt
+                      ? "定时"
+                      : "手动"}
+              </td>
+              <td data-label="状态">
                 <span className={"badge " + j.status}>
-                  {names[j.status] || j.status}
+                  {j.output?.weekStatus === "gap"
+                    ? "证据缺口"
+                    : names[j.status] || j.status}
                 </span>
               </td>
-              <td>{j.stage}</td>
-              <td>
-                {j.output?.reportId ? (
-                  <a href={`/preview/${j.output.reportId}`}>打开报告预览</a>
-                ) : (
-                  j.error || j.output?.snapshotId || "—"
-                )}
-                {!!j.saved_batches && (
-                  <p className="muted">已保存 {j.saved_batches} 批分析结果</p>
-                )}
+              <td data-label="当前阶段">{j.stage}</td>
+              <td data-label="结果">
+                <div>
+                  {j.output?.reportId ? (
+                    <a
+                      href={`/preview/${reports?.find((r) => r.original_report_id === j.output.reportId)?.latest_report_id || j.output.reportId}`}
+                    >
+                      打开报告预览
+                    </a>
+                  ) : (
+                    j.error || j.output?.snapshotId || "—"
+                  )}
+                  {!!j.saved_batches && (
+                    <p className="muted">已保存 {j.saved_batches} 批分析结果</p>
+                  )}
+                </div>
               </td>
               {onRetry && (
-                <td>
+                <td data-label="操作">
                   {["failed", "interrupted"].includes(j.status) ? (
                     <button
                       className="secondary"
                       disabled={busy}
-                      onClick={() => onRetry(j.id)}
+                      onClick={() =>
+                        j.input?.weekVersionId && onWeeklyRetry
+                          ? onWeeklyRetry(j.id)
+                          : onRetry(j.id)
+                      }
                     >
-                      {j.input?.syncBefore && !j.input?.snapshotId
-                        ? "重新同步"
-                        : j.saved_batches || j.error?.includes("超时")
-                          ? "继续生成"
-                          : "重试生成"}
+                      {j.input?.weekVersionId && onWeeklyRetry
+                        ? "查看执行记录"
+                        : j.input?.syncBefore && !j.input?.snapshotId
+                          ? "重新同步"
+                          : j.saved_batches || j.error?.includes("超时")
+                            ? "继续生成"
+                            : "重试生成"}
                     </button>
                   ) : (
                     "—"

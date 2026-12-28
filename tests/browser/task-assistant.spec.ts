@@ -295,6 +295,7 @@ test("待审阅和需处理可直接定位早期任务", async ({ page }, testIn
           model: "测试模型",
           created_at: "2026-11-12T00:00:00Z",
           stats: { total: 16, filled: 15 },
+          review_status: "pending",
           published: false,
         },
       ],
@@ -320,4 +321,276 @@ test("待审阅和需处理可直接定位早期任务", async ({ page }, testIn
   await expect(
     page.getByRole("link", { name: "打开报告预览" }),
   ).toHaveAttribute("href", "/preview/" + ids.report);
+});
+
+test("进度查询连续悬停一秒显示各自周期，点击直接查询并保留草稿范围", async ({
+  page,
+}) => {
+  const { runs } = await openWorkbench(page, "failed");
+  const currentWeek = {
+    start: "2026-12-25T07:00:00+08:00",
+    end: "2027-01-01T07:00:00+08:00",
+  };
+  const previousWeek = {
+    start: "2026-12-18T07:00:00+08:00",
+    end: currentWeek.start,
+  };
+  await page.route("**/api/admin/instructions/progress-weeks", (route) =>
+    route.fulfill({
+      json: {
+        currentWeek,
+        previousWeek,
+        now: Date.parse("2026-12-28T10:00:00+08:00"),
+      },
+    }),
+  );
+  await page.route("**/api/admin/instructions/coverage", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      progressWeek: "currentWeek",
+    });
+    return route.fulfill({
+      json: {
+        kind: "coverage",
+        data: {
+          ...currentWeek,
+          progressWeek: "currentWeek",
+          snapshotId: ids.snapshot,
+          statuses: ["进行中"],
+          extracted: "2026-12-28T00:00:00Z",
+          stats: { total: 1, filled: 1, rate: 100, logCount: 1 },
+          missing: [],
+          reports: [],
+        },
+      },
+    });
+  });
+  const bar = page
+    .locator(".agent-suggestions")
+    .filter({ hasText: "进度查询" });
+  await expect(bar).toBeVisible();
+  const current = bar.getByRole("button", { name: "本周" });
+  const previous = bar.getByRole("button", { name: "上周" });
+  const tip = page.getByRole("tooltip");
+  await page.clock.install({ time: new Date("2026-12-28T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-12-28T00:00:01Z"));
+  await current.hover();
+  await page.clock.runFor(999);
+  await expect(tip).toHaveCount(0);
+  await previous.hover();
+  await page.clock.runFor(999);
+  await expect(tip).toHaveCount(0);
+  await page.clock.runFor(1);
+  await expect(tip).toContainText("上个统计周 · 已结束");
+  await expect(tip).toContainText("2026-12-18 07:00 至 2026-12-25 07:00");
+  await current.hover();
+  await expect(tip).toHaveCount(0);
+  await page.clock.runFor(1000);
+  await expect(tip).toContainText("本统计周 · 进行中");
+  await expect(tip).toContainText("2026-12-25 07:00 至 2027-01-01 07:00");
+  await expect(tip).toContainText("北京时间，截止时刻归入下一统计周。");
+  await page.mouse.move(0, 0);
+  await expect(tip).toHaveCount(0);
+  await current.click();
+  const result = page.getByRole("region", { name: "填报查询结果" });
+  await expect(result).toContainText("本统计周 · 进行中");
+  await expect(result).toContainText("2026-12-25 07:00（含）");
+  await expect(result).toContainText("2027-01-01 07:00（不含）");
+  await expect(result).not.toContainText("含首尾日期");
+  await result.getByRole("button", { name: "按此范围生成草稿" }).click();
+  const form = page.getByRole("form", { name: "确认任务" });
+  await expect(form).toContainText("2027-01-01 07:00（不含）");
+  await expect(form.locator('input[type="date"]')).toHaveCount(0);
+  await form.getByRole("button", { name: "确认执行" }).click();
+  await expect.poll(() => runs.length).toBe(1);
+  expect(runs[0]).toMatchObject({
+    ...currentWeek,
+    progressWeek: "currentWeek",
+    mode: "report",
+    snapshotId: ids.snapshot,
+    statuses: ["进行中"],
+  });
+});
+
+test("停留到截止点时，提示和上周查询切换至刚结束的实际周期", async ({
+  page,
+}) => {
+  await openWorkbench(page, "failed");
+  const currentWeek = {
+    start: "2027-01-01T07:00:00+08:00",
+    end: "2027-01-04T09:00:00+08:00",
+  };
+  const previousWeek = {
+    start: "2026-12-25T07:00:00+08:00",
+    end: currentWeek.start,
+  };
+  const nextWeek = { start: currentWeek.end, end: "2027-01-11T09:00:00+08:00" };
+  let closed = false;
+  await page.route("**/api/admin/instructions/progress-weeks", (route) =>
+    route.fulfill({
+      json: closed
+        ? {
+            previousWeek: currentWeek,
+            currentWeek: nextWeek,
+            now: Date.parse(currentWeek.end),
+          }
+        : {
+            previousWeek,
+            currentWeek,
+            now: Date.parse(currentWeek.end) - 2000,
+          },
+    }),
+  );
+  await page.route("**/api/admin/instructions/coverage", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      progressWeek: "previousWeek",
+    });
+    return route.fulfill({
+      json: {
+        kind: "coverage",
+        data: {
+          ...(closed ? currentWeek : previousWeek),
+          progressWeek: "previousWeek",
+          snapshotId: ids.snapshot,
+          statuses: ["进行中"],
+          extracted: "2027-01-04T00:00:00Z",
+          refreshInMs: closed ? 604800000 : 2000,
+          stats: { total: 1, filled: 1, rate: 100, logCount: 1 },
+          missing: [],
+          reports: [],
+        },
+      },
+    });
+  });
+  await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+  await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
+  const button = page.getByRole("button", { name: "上周", exact: true });
+  await button.click();
+  const result = page.getByRole("region", { name: "填报查询结果" });
+  await expect(result).toContainText("2026-12-25 07:00（含）");
+  await page.mouse.move(0, 0);
+  await button.hover();
+  await page.clock.runFor(1000);
+  const tip = page.getByRole("tooltip");
+  await expect(tip).toContainText("2026-12-25 07:00 至 2027-01-01 07:00");
+  closed = true;
+  await page.clock.runFor(2000);
+  await expect(result).toContainText("2027-01-04 09:00（不含）");
+  await expect(tip).toContainText("2027-01-01 07:00 至 2027-01-04 09:00");
+});
+
+test("进度查询使用当前快照，周五留档显示精确时刻并只允许定位指定复核版本", async ({
+  page,
+}) => {
+  const { runs, publishes } = await openWorkbench(page, "failed");
+  const oldId = "10000000-0000-4000-8000-000000000010";
+  const weekId = "10000000-0000-4000-8000-000000000011";
+  const capture = {
+    id: oldId,
+    statuses: ["进行中"],
+    created_at: "2026-12-10T23:05:00Z",
+    purpose: "friday",
+    weeks: [
+      {
+        id: weekId,
+        kind: "regular",
+        statuses: ["进行中"],
+        cutoffDate: "2026-12-11",
+      },
+    ],
+  };
+  await page.route("**/api/admin/snapshots", (route) =>
+    route.fulfill({
+      json: [
+        { ...capture, id: ids.snapshot, purpose: "daily", weeks: [] },
+        capture,
+      ],
+    }),
+  );
+  await page.route("**/api/admin/reports", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: ids.otherReport,
+          published: true,
+          review_status: "current",
+          run: {
+            weekVersionId: weekId,
+            start: "2026-12-04T07:00:00+08:00",
+            end: "2026-12-11T07:00:00+08:00",
+          },
+          stats: { filled: 2, total: 3, rate: 66.7 },
+        },
+      ],
+    }),
+  );
+  const requests: unknown[] = [];
+  await page.route("**/api/admin/instructions/coverage", (route) => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    const weekly = !!body.weekVersionId;
+    return route.fulfill({
+      json: {
+        kind: "coverage",
+        data: {
+          ...body,
+          snapshotId: oldId,
+          extracted: capture.created_at,
+          statuses: ["进行中"],
+          purpose: "friday",
+          start: weekly ? "2026-12-04T07:00:00+08:00" : "2026-12-05",
+          end: weekly ? "2026-12-11T07:00:00+08:00" : "2026-12-11",
+          stats: weekly
+            ? { filled: 2, total: 3, missing: 1, rate: 66.7, logCount: 3 }
+            : { filled: 3, total: 3, missing: 0, rate: 100, logCount: 4 },
+          missing: weekly ? [{ title: "结果 C", owner: "" }] : [],
+          reports: weekly
+            ? [
+                { id: ids.report, review_status: "pending" },
+                { id: ids.otherReport, review_status: "current" },
+              ]
+            : [],
+        },
+      },
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 880 });
+  await page.reload();
+  await expect(page.locator(".published-summary a")).toContainText(
+    "2026-12-11 07:00（不含）",
+  );
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+
+  const assistant = page.getByRole("region", { name: "文字助手" });
+  await expect(assistant.getByLabel("查询快照")).toHaveCount(0);
+  await assistant.getByRole("button", { name: "近七天" }).click();
+  const result = assistant.getByRole("region", { name: "填报查询结果" });
+  await expect(result).toContainText("按日试算");
+  await expect(result).toContainText("4 条独立日志");
+  await assistant.getByLabel("周五留档").selectOption(weekId);
+  await assistant.getByRole("button", { name: "查留档" }).click();
+  await expect(result).toContainText("2026-12-04 07:00（含）");
+  await expect(result).toContainText("2026-12-11 07:00（不含）");
+  await expect(result).toContainText("66.7%");
+  await expect(
+    result.getByRole("button", { name: "按此范围生成草稿" }),
+  ).toHaveCount(0);
+  await expect(result.getByRole("link", { name: /待复核/ })).toHaveAttribute(
+    "href",
+    "/preview/" + ids.report,
+  );
+  await expect(
+    result.getByRole("link", { name: /当前已发布/ }),
+  ).toHaveAttribute("href", "/preview/" + ids.otherReport);
+  await page.setViewportSize({ width: 390, height: 840 });
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+  expect(requests).toEqual([
+    { period: "last7days" },
+    { weekVersionId: weekId },
+  ]);
+  expect(runs).toHaveLength(0);
+  expect(publishes()).toBe(0);
 });

@@ -296,3 +296,42 @@ test("两版共用一次提交的测试条件，展示对比和独立只读预�
     ).toBe(true);
   }
 });
+
+test("选择周五留档时锁定时点和状态，切回按日保留手工日期", async ({ page }) => {
+  const { form, runs, responses } = await setup(page);
+  const weekVersionId = "10000000-0000-4000-8000-000000000011";
+  responses.snapshots = [
+    {
+      id: snapshotId,
+      statuses: ["进行中", "已完成"],
+      created_at: "2026-12-10T23:05:00Z",
+      weeks: [
+        {
+          id: weekVersionId,
+          kind: "correction",
+          statuses: ["进行中"],
+          cutoffDate: "2026-12-11",
+        },
+      ],
+    },
+  ];
+  await open(page);
+  await show(page);
+  await form.getByLabel("测试范围").selectOption("full");
+  await form.getByLabel("开始日期").fill("2026-12-05");
+  await form.getByLabel("结束日期").fill("2026-12-11");
+  const period = form.getByLabel("统计口径");
+  await period.selectOption(weekVersionId);
+  await expect(form).toContainText("漏采更正");
+  await expect(form).toContainText("2026-12-11 07:00（不含）");
+  await expect(form.getByLabel("开始日期")).toHaveCount(0);
+  await expect(form.getByLabel("已完成")).toHaveCount(0);
+  await form.getByRole("button", { name: "开始测试" }).click();
+  await expect.poll(() => runs.length).toBe(1);
+  expect(runs[0]).toMatchObject({ weekVersionId, snapshotId, scope: "full" });
+  for (const key of ["start", "end", "statuses"])
+    expect(runs[0]).not.toHaveProperty(key);
+  await period.selectOption("");
+  await expect(form.getByLabel("开始日期")).toHaveValue("2026-12-05");
+  await expect(form.getByLabel("结束日期")).toHaveValue("2026-12-11");
+});

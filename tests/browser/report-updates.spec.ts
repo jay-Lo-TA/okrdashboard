@@ -1,5 +1,6 @@
 import { test, expect } from "./login";
 import { generate } from "../../lib/reports";
+import { reportPage } from "../../lib/report-page";
 import { defaultSystemInstruction } from "../../lib/system-instruction";
 import { snapshot, run, mockModel } from "../fixtures";
 import { encrypt } from "../../lib/security";
@@ -27,11 +28,20 @@ test("公开页 API 更新已发布内容，草稿隔离、日志原文与关系
   const a = await report();
   const b = structuredClone(a);
   b.entries[0].logs[0].body = "新的已发布进展 <img src=x onerror=alert(1)>";
+  b.missing = [b.entries.pop()!.node];
+  b.entries[0].logs[0].krIds = [b.entries[0].node.id];
+  b.owners[0].filled = 1;
+  b.stats = { total: 2, filled: 1, missing: 1, rate: 50, logCount: 1 };
+  b.meetingFocus!.missing = [
+    { text: "子 KR 等待补填", krIds: ["k2"], evidenceIds: [] },
+  ];
   let published = { id: "published-a", data: a };
   let requests = 0;
   await page.route("**/api/reports/current", (route) => {
     requests++;
-    return route.fulfill({ json: { report: published } });
+    return route.fulfill({
+      json: { report: { ...published, page: reportPage(published.data) } },
+    });
   });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -41,6 +51,13 @@ test("公开页 API 更新已发布内容，草稿隔离、日志原文与关系
     "data-report-id",
     "published-a",
   );
+  await expect(page.locator(".stat .value")).toHaveText([
+    "2",
+    "2",
+    "0",
+    "100%",
+  ]);
+  await expect(page.locator("#report-kr-k2")).toHaveCount(1);
   await page.locator(".kr-item").first().focus();
   // A newly generated draft does not change the API's published pointer.
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -56,6 +73,13 @@ test("公开页 API 更新已发布内容，草稿隔离、日志原文与关系
   await expect(page.locator("#report-view")).toHaveAttribute(
     "data-report-id",
     "published-b",
+  );
+  await expect(page.locator(".stat .value")).toHaveText(["2", "1", "1", "50%"]);
+  await expect(page.locator("#report-kr-k2")).toHaveCount(0);
+  await expect(page.locator("#missing")).toContainText("子 KR");
+  await expect(page.locator(".owner-heading")).toHaveText("负责人 1 条 KR");
+  await expect(page.locator("[data-focus-category=missing]")).toContainText(
+    "子 KR 等待补填",
   );
   await expect(page.locator(".kr-item details")).toHaveCount(0);
   await expect(page.locator(".kr-item").first()).toContainText(
@@ -74,7 +98,9 @@ test("API 暂时失败保留已读报告，恢复后可继续更新", async ({ p
   await page.route("**/api/reports/current", (route) =>
     fail
       ? route.fulfill({ status: 503, json: { error: "test" } })
-      : route.fulfill({ json: { report: { id: "a", data } } }),
+      : route.fulfill({
+          json: { report: { id: "a", data, page: reportPage(data) } },
+        }),
   );
   await page.goto("/dashboard?view=canvas");
   await page.locator("#report-tab").click();
@@ -177,7 +203,7 @@ test("定时设置默认关闭，可配置并持久化启停，保存不会立�
 
 test("失败任务按已保存批次显示继续或重试入口，点击后仅重新排队", async ({
   page,
-}) => {
+}, testInfo) => {
   const id = "11111111-1111-4111-8111-111111111111";
   let retries = 0;
   let jobs = [
@@ -187,9 +213,9 @@ test("失败任务按已保存批次显示继续或重试入口，点击后仅�
       status: "failed",
       stage: "系统指令分析 · 2/3",
       created_at: "2026-10-31T06:00:00Z",
-      error: "模型响应超时",
+      error: "模型响应超时，已完成的批次保留，可继续生成周报草稿。",
       saved_batches: 1,
-      input: {},
+      input: { weekVersionId: "test-week" },
     },
   ];
   await page.route("**/api/admin/**", (route) => {
@@ -218,7 +244,31 @@ test("失败任务按已保存批次显示继续或重试入口，点击后仅�
   await expect(
     page.getByText("已保存 1 批分析结果", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "继续生成", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const table = page.getByRole("table");
+  await expect(table.getByText("周五周报")).toBeVisible();
+  const retry = page.getByRole("button", { name: "继续生成", exact: true });
+  await retry.scrollIntoViewIfNeeded();
+  for (const locator of [
+    table.locator("td").first(),
+    table.getByText("周五周报"),
+    retry,
+  ])
+    expect(
+      await locator.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return Array.from(range.getClientRects()).filter((r) => r.width > 0)
+          .length;
+      }),
+    ).toBe(1);
+  expect(
+    await table.evaluate(
+      (el) => el.parentElement!.scrollWidth <= el.parentElement!.clientWidth,
+    ),
+  ).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("retry-mobile.png") });
+  await retry.click();
   await expect(
     page.getByRole("table").getByText("排队中", { exact: true }),
   ).toBeVisible();
@@ -261,7 +311,9 @@ for (const mode of ["public", "preview"] as const)
     await page.setViewportSize({ width: 1280, height: 900 });
     if (mode === "public") {
       await page.route("**/api/reports/current", (route) =>
-        route.fulfill({ json: { report: { id: "owner-jump", data: r } } }),
+        route.fulfill({
+          json: { report: { id: "owner-jump", data: r, page: reportPage(r) } },
+        }),
       );
       await page.goto("/dashboard?view=canvas");
       await page.locator("#report-tab").click();
@@ -365,7 +417,11 @@ test("空报告更新后显示填写率、实际填报人和三位小数主表�
   data.entries[0].logs[0].author = "代填人";
   let ready = false;
   await page.route("**/api/reports/current", (route) =>
-    route.fulfill({ json: { report: ready ? { id: "ready", data } : null } }),
+    route.fulfill({
+      json: {
+        report: ready ? { id: "ready", data, page: reportPage(data) } : null,
+      },
+    }),
   );
   await page.goto("/dashboard?view=canvas");
   await page.locator("#report-tab").click();

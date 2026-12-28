@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { PGlite } from "@electric-sql/pglite";
 import { generate } from "../lib/reports";
+import { writeSnapshot } from "../lib/okr-snapshot";
 import { initialInstruction } from "../lib/system-instruction";
 import type { Graph, Model, Run, Snapshot } from "../lib/types";
 
@@ -47,17 +48,20 @@ export async function seedPreview(
       "进度日志生成指令",
       instruction,
     ]);
-    await tx.query("INSERT INTO snapshots(id,data) VALUES($1,$2)", [
-      run.snapshotId,
-      snapshot,
-    ]);
+    await writeSnapshot(tx, run.snapshotId, reportInput);
+    const graphId = reportInput === snapshot ? run.snapshotId : randomUUID();
+    if (graphId !== run.snapshotId) await writeSnapshot(tx, graphId, snapshot);
     await tx.query(
       "INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3)",
       [reportId, run.snapshotId, report],
     );
     await tx.query(
+      "INSERT INTO publications(id,report_id,admin_id) SELECT $1,$2,id FROM admins WHERE role='admin' LIMIT 1",
+      [randomUUID(), reportId],
+    );
+    await tx.query(
       "UPDATE app_state SET snapshot_id=$1,report_id=$2 WHERE id=1",
-      [run.snapshotId, reportId],
+      [graphId, reportId],
     );
   });
 }

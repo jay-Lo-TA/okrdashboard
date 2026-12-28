@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { analyzeRisk, type RiskDisplay } from "./agent-risk";
+import { quickRate } from "./agent-runtime";
 import { cookie, currentAccount, getSession, HttpError } from "./auth";
 import { answerQuestion } from "./chat-answer";
 import { finishAnswer, getConversation, startQuestion } from "./conversations";
@@ -82,6 +84,8 @@ export async function sendChat(req: Request, accountId: string) {
     attempt,
     started,
     status: turn.status,
+    ...(quickRate(turn.content) && { depth: "quick" }),
+    ...(turn.risk && { noMemory: true, depth: turn.risk.depth }),
   };
   const line = (event: unknown) => JSON.stringify(event) + "\n";
   const headers = {
@@ -89,13 +93,33 @@ export async function sendChat(req: Request, accountId: string) {
     "Cache-Control": "private, no-store, no-transform",
     "X-Accel-Buffering": "no",
   };
-  if (!started) {
-    const { messages } = await getConversation(accountId, conversationId);
+  async function replay() {
+    const { messages } = await getConversation(
+      accountId,
+      conversationId,
+      false,
+      new Date(),
+      cookie(req),
+    );
     const answer = messages.find((m) => m.id === answerId)!;
-    const { status, content, sources } = answer;
+    const { status, content, sources, expiredSource, noMemory, agent } = answer;
+    return {
+      attempt: answer.attempt,
+      done: {
+        type: "done",
+        status,
+        content,
+        sources,
+        expiredSource,
+        noMemory,
+        agent,
+      },
+    };
+  }
+  if (!started) {
+    const { attempt, done } = await replay();
     return new Response(
-      line({ ...start, status, attempt: answer.attempt }) +
-        line({ type: "done", status, content, sources }),
+      line({ ...start, status: done.status, attempt }) + line(done),
       { headers },
     );
   }
@@ -116,32 +140,114 @@ export async function sendChat(req: Request, accountId: string) {
       let expiry: ReturnType<typeof setTimeout> | undefined;
       async function generate() {
         let result;
+        let context = turn.risk ?? undefined;
+        const steps: RiskDisplay["steps"] = [];
         try {
           const session = await getSession(cookie(req));
-          const expiresAt = session?.expiresAt.getTime() ?? 0;
+          const expiresAt = session ? Number(session.expiresAt) : 0;
           const remaining = expiresAt - Date.now();
-          if (session?.id !== accountId || remaining <= 0) controller.abort();
-          else expiry = setTimeout(() => controller.abort(), remaining);
-          result = {
-            status: "completed" as const,
-            ...(await answerQuestion(accountId, turn, {
-              signal,
-              onText(content) {
-                if (Date.now() >= expiresAt) controller.abort();
-                signal.throwIfAborted();
-                emit({ type: "delta", content });
+          if (session?.id !== accountId || !(remaining > 0)) controller.abort();
+          else if (remaining <= 180_000)
+            expiry = setTimeout(() => controller.abort(), remaining);
+          signal.throwIfAborted();
+          if (turn.risk) {
+            const run = await analyzeRisk(
+              { kind: "home", accountId, conversationId, token: cookie(req) },
+              turn.content,
+              {
+                signal,
+                context: turn.risk,
+                onScope(scope) {
+                  context = scope;
+                },
+                onStep(step) {
+                  steps[step.index - 1] = step;
+                  if (!disconnected) emit({ type: "step", step });
+                },
               },
-            })),
-          };
+            );
+            if (!run.value) {
+              if (run.status === "timeout") throw new ModelTimeoutError();
+              if (run.status === "stopped") controller.abort();
+              throw Error();
+            }
+            result = {
+              status: "completed" as const,
+              kind: "answer" as const,
+              ...run.value,
+            };
+          } else
+            result = {
+              status: "completed" as const,
+              ...(await answerQuestion(accountId, turn, {
+                signal,
+                async reauthorize() {
+                  if ((await currentAccount(req))?.id !== accountId)
+                    controller.abort();
+                },
+                onText(content) {
+                  if (Date.now() >= expiresAt) controller.abort();
+                  signal.throwIfAborted();
+                  emit({ type: "delta", content });
+                },
+              })),
+            };
           if ((await currentAccount(req))?.id !== accountId) controller.abort();
           signal.throwIfAborted();
         } catch (error) {
           result = failure(error, signal);
         }
-        const saved = await finishAnswer(accountId, turn, result);
+        const agent = turn.risk
+          ? "agent" in result
+            ? result.agent
+            : {
+                depth: turn.risk.depth,
+                summary: result.status === "stopped" ? "已停止" : "分析未完成",
+                steps: steps.map((s) =>
+                  s.status === "started"
+                    ? { ...s, status: "failed" as const, summary: "步骤未完成" }
+                    : s,
+                ),
+                previews: [],
+                drafts: [],
+              }
+          : undefined;
+        const saved = await finishAnswer(accountId, turn, {
+          ...result,
+          agent,
+          context,
+        });
         if (!disconnected) {
-          if (result.status === "completed" && signal.aborted) result = stopped;
-          emit({ type: "done", ...(saved ? result : stopped) });
+          if (turn.risk) {
+            const current = saved && !signal.aborted ? await replay() : null;
+            if (disconnected) return;
+            if (current?.attempt === attempt && !signal.aborted) {
+              emit({
+                ...current.done,
+                ...(result.status === "completed"
+                  ? { kind: "answer" }
+                  : "error" in result
+                    ? { code: result.code, error: result.error }
+                    : {}),
+              });
+            } else
+              emit({
+                type: "done",
+                ...(signal.aborted ? failure(null, signal) : stopped),
+                noMemory: true,
+              });
+          } else if (
+            saved &&
+            result.status === "completed" &&
+            !signal.aborted
+          ) {
+            const { status, kind, content, sources } = result;
+            emit({ type: "done", status, kind, content, sources });
+          } else
+            emit({
+              type: "done",
+              ...(saved && result.status !== "completed" ? result : stopped),
+            });
           stream.close();
         }
       }

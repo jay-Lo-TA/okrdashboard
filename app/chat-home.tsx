@@ -3,7 +3,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Account } from "../lib/auth";
 import type { ChatMessage, ChatSource } from "../lib/conversations";
+import {
+  beijingTime,
+  weekReportPath,
+  weekSourcePath,
+} from "../public/report-format.js";
 import { MemoryDialog } from "./memory-dialog";
+import { RiskAnswer, RiskSteps } from "./chat-risk";
 import {
   readPosition,
   saveReading,
@@ -37,10 +43,51 @@ function Icon({ name }: { name: keyof typeof paths }) {
   );
 }
 
-type Message = ChatMessage & { error?: string };
+type Message = ChatMessage & { error?: string; depth?: "quick" | "deep" };
 type Conversation = { id: string; title: string };
 
-function sourceLink(source: ChatSource) {
+function sourceLink(source: ChatSource, compact: boolean) {
+  if (source.type === "week") {
+    const report = source.section === "weekly";
+    const name = {
+      all: "每周填写率",
+      missing: "未填 KR",
+      filled: "已填 KR",
+      logs: "日志原文",
+    };
+    const label = [
+      report
+        ? source.anchor === "supplements"
+          ? "补填"
+          : "已发布周日志"
+        : name[source.kind],
+      source.title,
+      source.createdAt && "创建 " + beijingTime(source.createdAt),
+      source.filledAt && beijingTime(source.filledAt, source.filledAtPrecision),
+      beijingTime(source.period.end, "second").slice(0, 16) +
+        " 截止（北京时间）",
+      source.observedAt &&
+        "抓取完成 " + beijingTime(source.observedAt, "second"),
+      "发布 " + beijingTime(source.publishedAt, "second"),
+      source.hasUpdate && "本期已有更新",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      href: report ? weekReportPath(source) : weekSourcePath(source),
+      label: compact
+        ? [
+            source.title,
+            source.cutoffDate + " 截止",
+            "已发布周日志",
+            source.hasUpdate && "本期已有更新",
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : label,
+      title: compact ? label : undefined,
+    };
+  }
   const target = source.target;
   const name = {
     node: "OKR 关系图",
@@ -50,7 +97,8 @@ function sourceLink(source: ChatSource) {
   };
   const time =
     source.type === "graph"
-      ? "同步于 " + source.syncedAt
+      ? "同步于 " +
+        (compact ? beijingTime(source.syncedAt, "second") : source.syncedAt)
       : `${source.period.start} 至 ${source.period.end}`;
   const params = new URLSearchParams({
     view: source.type === "graph" ? "canvas" : "report",
@@ -63,6 +111,72 @@ function sourceLink(source: ChatSource) {
     href: "/dashboard?" + params,
     label: [name[target.type], source.title, time].filter(Boolean).join(" · "),
   };
+}
+
+function sourceLinks(
+  message: Message,
+): { href: string; label: string; title?: string }[] {
+  if (message.noMemory && message.expiredSource) return [];
+  if (message.expiredSource)
+    return [
+      message.expiredSource === "week"
+        ? {
+            href: "/dashboard?view=report&section=weeks",
+            label: "查看当前每周填写率",
+          }
+        : { href: "/dashboard?view=report", label: "查看当前报告" },
+    ];
+  const links = message.sources.map((source) =>
+    sourceLink(source, !!message.agent),
+  );
+  return [...new Map(links.map((link) => [link.href, link])).values()];
+}
+
+function Answer({
+  message,
+  rememberReading,
+}: {
+  message: Message;
+  rememberReading: React.MouseEventHandler<HTMLAnchorElement>;
+}) {
+  const { agent, status, content } = message;
+  const links = status === "completed" ? sourceLinks(message) : [];
+  const sources = links.length > 0 && (
+    <ul aria-label="回答来源">
+      {links.map(({ href, label, title }, index) => (
+        <li key={href}>
+          <a href={href} title={title} onClick={rememberReading}>
+            {links.length > 1 && index + 1 + ". "}
+            {label}
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      {agent && <RiskSteps agent={agent} pending={status === "pending"} />}
+      {agent && status === "completed" ? (
+        <RiskAnswer
+          agent={agent}
+          content={content}
+          rememberReading={rememberReading}
+        >
+          {sources}
+        </RiskAnswer>
+      ) : (
+        <>
+          {content}
+          {sources}
+        </>
+      )}
+      {status === "pending" && !content && !agent && (
+        <small>
+          {message.depth === "quick" ? "正在快查…" : "正在生成回答…"}
+        </small>
+      )}
+    </>
+  );
 }
 
 // Local HTTP deployments do not expose crypto.randomUUID.
@@ -112,6 +226,8 @@ export function ChatHome({
     messageId: string;
     offset: number;
     listTop?: number;
+    sourceIndex?: number;
+    sourceOffset?: number;
   } | null>(null);
   const follow = useRef(true);
   const last = messages.at(-1);
@@ -151,6 +267,17 @@ export function ChatHome({
         anchor.getBoundingClientRect().top -
         view.getBoundingClientRect().top -
         saved.offset;
+      if (saved.sourceIndex !== undefined) {
+        const links = anchor.querySelectorAll("a");
+        const link = links[saved.sourceIndex] ?? links[0];
+        if (link && saved.sourceOffset !== undefined)
+          view.scrollTop +=
+            link.getBoundingClientRect().top -
+            view.getBoundingClientRect().top -
+            saved.sourceOffset;
+        link?.focus({ preventScroll: true });
+        link?.scrollIntoView({ block: "nearest" });
+      }
       follow.current =
         view.scrollHeight - view.clientHeight - view.scrollTop < 32;
     } else if (follow.current) view.scrollTop = view.scrollHeight;
@@ -188,6 +315,10 @@ export function ChatHome({
         messageId: anchor.id,
         offset: anchor.getBoundingClientRect().top - top,
         listTop: anchor.querySelector("ul")?.scrollTop,
+        sourceOffset: event.currentTarget.getBoundingClientRect().top - top,
+        sourceIndex: anchor.contains(event.currentTarget)
+          ? [...anchor.querySelectorAll("a")].indexOf(event.currentTarget)
+          : undefined,
       });
   }
 
@@ -217,7 +348,9 @@ export function ChatHome({
 
   // Another tab can replace the session cookie before the next focus check.
   async function checkAccount(signal: AbortSignal) {
-    const response = await sessionFetch("/api/session", { signal });
+    const response = await sessionFetch("/api/session", {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
+    });
     if (!response.ok) return false;
     const current = await response.json();
     if (signal.aborted) return false;
@@ -277,6 +410,8 @@ export function ChatHome({
         if (!response.ok) throw new Error();
         const { messages }: { messages: Message[] } = await response.json();
         if (signal.aborted) return;
+        if (messages.some((m) => m.noMemory) && !(await checkAccount(signal)))
+          throw new Error();
         setMessages(messages);
         if (messages.at(-1)?.status === "pending")
           timer = window.setTimeout(load, 1000);
@@ -334,6 +469,7 @@ export function ChatHome({
     const { signal } = generation.controller;
     active.current = generation;
     const history = retry ? messages.slice(0, -2) : messages;
+    let turnId = conversationId;
     const requestId = retry?.requestId ?? newRequestId();
     let user: Message = retry
       ? messages.at(-2)!
@@ -343,6 +479,7 @@ export function ChatHome({
           role: "user",
           content: draft.trim(),
           status: "completed",
+          noMemory: true,
           sources: [],
           attempt: 1,
         };
@@ -356,7 +493,8 @@ export function ChatHome({
       attempt: retry?.attempt ?? 0,
     };
     const render = () => {
-      if (!signal.aborted) setMessages([...history, user, answer]);
+      if (active.current === generation && !signal.aborted)
+        setMessages([...history, user, answer]);
     };
     const fail = (error: string) => {
       answer = { ...answer, status: "failed", content: "", error };
@@ -371,7 +509,7 @@ export function ChatHome({
         return fail("无法确认登录状态，请重试。");
       const response = await sessionFetch("/api/chat", {
         method: "POST",
-        signal,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(190_000)]),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           requestId,
@@ -388,20 +526,70 @@ export function ChatHome({
       }
       if (!response.ok) return fail((await response.json()).error);
       for await (const event of chatEvents(response)) {
-        if (signal.aborted) return;
+        if (signal.aborted || active.current !== generation) return;
+        if (event.requestId && event.requestId !== requestId) continue;
         if (event.type === "start") {
+          if (
+            generation.started ||
+            (conversationId && conversationId !== event.conversationId) ||
+            (retry?.attempt &&
+              (retry.id !== event.answerId || event.attempt < retry.attempt))
+          )
+            continue;
           generation.started = true;
-          selectConversation(event.conversationId);
+          turnId = event.conversationId;
+          selectConversation(turnId);
           refreshList();
-          user = { ...user, id: event.questionId };
-          answer = { ...answer, id: event.answerId, attempt: event.attempt };
-        } else if (event.type === "delta") {
+          user = { ...user, id: event.questionId, noMemory: event.noMemory };
+          answer = {
+            ...answer,
+            id: event.answerId,
+            attempt: event.attempt,
+            noMemory: event.noMemory,
+            depth: event.depth,
+          };
+        } else if (
+          !generation.started ||
+          (event.answerId && event.answerId !== answer.id) ||
+          (event.attempt !== undefined && event.attempt !== answer.attempt)
+        )
+          continue;
+        else if (event.type === "step") {
+          const agent = answer.agent ?? {
+            depth: answer.depth ?? "deep",
+            summary: "",
+            steps: [],
+            drafts: [],
+            previews: [],
+          };
+          const steps = [...agent.steps];
+          steps[event.step.index - 1] = event.step;
+          answer = { ...answer, agent: { ...agent, steps } };
+        } else if (event.type === "delta" && !answer.noMemory) {
           answer = { ...answer, content: answer.content + event.content };
         } else if (event.type === "done") {
           if (event.status === "pending")
             return fail("回答仍在生成，请稍后重试。");
-          const { status, content, sources, error } = event;
-          answer = { ...answer, status, content, sources, error };
+          const { status, content, sources, expiredSource, error } = event;
+          const noMemory = event.noMemory || answer.noMemory;
+          if (noMemory && expiredSource && turnId)
+            return openConversation(turnId);
+          // A buffered response can arrive after another tab replaced the cookie.
+          if (noMemory && !(await checkAccount(signal)))
+            return fail("无法确认登录状态，请重试。");
+          user = { ...user, noMemory };
+          answer = {
+            ...answer,
+            status,
+            content: content ?? "",
+            sources: sources ?? [],
+            noMemory,
+            agent:
+              event.agent ??
+              (status !== "completed" ? answer.agent : undefined),
+            expiredSource,
+            error,
+          };
           render();
           refreshList();
           return;
@@ -409,8 +597,12 @@ export function ChatHome({
         render();
       }
       fail("连接中断，请重试。");
-    } catch {
-      fail("连接中断，请重试。");
+    } catch (error) {
+      fail(
+        error instanceof DOMException && error.name === "TimeoutError"
+          ? "回答超时，请重试。"
+          : "连接中断，请重试。",
+      );
     } finally {
       if (active.current === generation) active.current = null;
     }
@@ -423,7 +615,10 @@ export function ChatHome({
       if (generation.started) {
         const response = await sessionFetch("/api/chat/stop", {
           method: "POST",
-          signal: generation.controller.signal,
+          signal: AbortSignal.any([
+            generation.controller.signal,
+            AbortSignal.timeout(10000),
+          ]),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             conversationId,
@@ -431,7 +626,12 @@ export function ChatHome({
             attempt: last.attempt,
           }),
         });
-        if (response.ok || response.status === 404) return;
+        if (
+          response.status === 404 &&
+          conversationId &&
+          active.current === generation
+        )
+          return openConversation(conversationId);
       }
     } catch {}
     if (active.current !== generation) return;
@@ -598,43 +798,28 @@ export function ChatHome({
                 {message.role === "user" ? (
                   <div className="user">{message.content}</div>
                 ) : (
-                  message.content
-                )}
-                {message.status === "pending" && !message.content && (
-                  <small>正在生成回答…</small>
+                  <Answer message={message} rememberReading={rememberReading} />
                 )}
                 {message.status === "completed" &&
-                  message.sources.length > 0 && (
-                    <ul aria-label="回答来源">
-                      {message.sources
-                        .map(sourceLink)
-                        .map(({ href, label }, index) => (
-                          <li key={href}>
-                            <a href={href} onClick={rememberReading}>
-                              {message.sources.length > 1 && index + 1 + ". "}
-                              {label}
-                            </a>
-                          </li>
-                        ))}
-                    </ul>
+                  message.content &&
+                  !message.noMemory &&
+                  !message.expiredSource && (
+                    <button
+                      className="remember"
+                      aria-haspopup="dialog"
+                      onClick={() => setMemory({ suggestion: message.content })}
+                    >
+                      <Icon name="memory" />
+                      记住这条
+                    </button>
                   )}
-                {message.status === "completed" && message.content && (
-                  <button
-                    className="remember"
-                    aria-haspopup="dialog"
-                    onClick={() => setMemory({ suggestion: message.content })}
-                  >
-                    <Icon name="memory" />
-                    记住这条
-                  </button>
-                )}
                 {(message.status === "stopped" ||
                   message.status === "failed") && (
                   <div className="chat-error">
                     {message.status === "stopped"
                       ? "已停止生成"
                       : message.error || "回答未完成"}
-                    {message === last && (
+                    {message === last && !message.expiredSource && (
                       <button onClick={() => send(message)}>重试</button>
                     )}
                   </div>

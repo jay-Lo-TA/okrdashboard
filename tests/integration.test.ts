@@ -1,4 +1,6 @@
 import { applyMigrations } from "../lib/migrations";
+import { writeSnapshot } from "../lib/okr-snapshot";
+import { weeklySnapshot } from "./database-fixtures";
 import { defaultRules } from "../lib/instruction-rules";
 import type { TrialJob } from "../lib/trial-types";
 import { defaultOutputSchema } from "../lib/output-contract";
@@ -13,7 +15,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
-import { snapshot, run, mockModel, modelResponse, source } from "./fixtures";
+import {
+  snapshot,
+  run,
+  mockModel,
+  modelInput,
+  modelResponse,
+  source,
+} from "./fixtures";
 import { hashPassword, encrypt } from "../lib/security";
 import { generate } from "../lib/reports";
 test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", async (t) => {
@@ -30,7 +39,7 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     "postgres://postgres:postgres@127.0.0.1:55439/postgres";
   process.env.APP_ORIGIN = "http://localhost:3000";
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
-  const { query, pool } = await import("../lib/db");
+  const { query, pool, transaction } = await import("../lib/db");
   const { handle } = await import("../lib/api");
   let worker: ChildProcess | undefined;
   let modelCalls = 0;
@@ -532,11 +541,10 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     assert.ok(!JSON.stringify(models).includes("encryptedKey"));
     assert.equal(models[0].data.provider, "custom");
     const s = snapshot();
-    await query("INSERT INTO snapshots(id,data) VALUES($1,$2)", [
-      run.snapshotId,
-      s,
-    ]);
-    await query("UPDATE app_state SET snapshot_id=$1", [run.snapshotId]);
+    await transaction(async (tx) => {
+      await writeSnapshot(tx, run.snapshotId, s);
+      await tx.query("UPDATE app_state SET snapshot_id=$1", [run.snapshotId]);
+    });
     const report = await generate(
       s,
       run,
@@ -549,64 +557,101 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
       defaultSystemInstruction,
       1,
       async () => {},
-      mockModel(),
+      async (url, init) => {
+        if (modelInput(init).phase !== "meetingFocus")
+          return mockModel()(url, init);
+        const evidence = { krIds: ["k1"], evidenceIds: ["l1"] };
+        return modelResponse({
+          missing: [],
+          risks: [{ ...evidence, text: "原稿风险" }],
+          resources: [{ ...evidence, text: "原稿需求" }],
+          changes: [],
+        });
+      },
     );
-    const rid = randomUUID();
-    await query("INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3)", [
-      rid,
-      run.snapshotId,
-      report,
-    ]);
+    const originalId = randomUUID(),
+      sourceJob = randomUUID();
+    await query(
+      "INSERT INTO jobs(id,kind,status,input,output,finished_at) VALUES($1,'report','succeeded',$2,$3,now())",
+      [sourceJob, run, { reportId: originalId }],
+    );
+    await query(
+      "INSERT INTO reports(id,job_id,snapshot_id,data) VALUES($1,$2,$3,$4)",
+      [originalId, sourceJob, run.snapshotId, report],
+    );
     const before = await (await read("dashboard")).json();
     assert.equal(before.report, null);
     assert.equal((await (await read("reports/current")).json()).report, null);
     assert.equal(before.snapshot.id, run.snapshotId);
+    const preview = async (baseId: string) => ({
+      baseId,
+      previewToken: (await (await read(`admin/reports/${baseId}`)).json())
+        .review.previewToken,
+    });
+    const confirm = async (id: string) =>
+      request(
+        `admin/reports/${id}/publish`,
+        "POST",
+        { ...(await preview(id)), confirmed: true },
+        cookie,
+      );
     const pub = await request(
-      `admin/reports/${rid}/publish`,
+      `admin/reports/${originalId}/publish`,
       "POST",
       {},
       cookie,
     );
-    assert.equal(pub.status, 200);
+    assert.equal(pub.status, 409);
+    assert.equal((await confirm(originalId)).status, 200);
     const after = await (await read("dashboard")).json();
-    assert.equal(after.report.id, rid);
-    assert.equal((await (await read("reports/current")).json()).report.id, rid);
+    assert.equal(after.report.id, originalId);
+    assert.equal(
+      (await (await read("reports/current")).json()).report.id,
+      originalId,
+    );
     assert.equal(after.report.data.stats.filled, 2);
-    assert.equal((await request(`admin/reports/${rid}`)).status, 401);
+    assert.equal((await request(`admin/reports/${originalId}`)).status, 401);
     const changes = {
-      missing: [],
       risks: ["人工核对：需要补充验收证据"],
       resources: ["协调一位支持人员"],
       changes: [],
     };
+    const editFocus = (id: string, body: object) =>
+      request(`admin/reports/${id}/focus`, "POST", body, cookie);
     assert.equal(
-      (await request(`admin/reports/${rid}/focus`, "POST", changes)).status,
+      (await request(`admin/reports/${originalId}/focus`, "POST", changes))
+        .status,
       401,
     );
-    const detail = await (
-      await request(`admin/reports/${rid}`, "GET", undefined, cookie)
-    ).json();
-    assert.equal(detail.meetingFocus.risks.length, 0);
-    const editedResponse = await request(
-      `admin/reports/${rid}/focus`,
-      "POST",
-      changes,
-      cookie,
+    assert.equal(
+      (await editFocus(originalId, { ...changes, missing: [] })).status,
+      409,
     );
+    const detail = await (
+      await request(`admin/reports/${originalId}`, "GET", undefined, cookie)
+    ).json();
+    assert.equal(detail.meetingFocus.risks[0].text, "原稿风险");
+    const firstEdit = { ...(await preview(originalId)), meetingFocus: changes };
+    const editedResponse = await editFocus(originalId, firstEdit);
     assert.equal(editedResponse.status, 200);
     const edited = await editedResponse.json();
-    assert.notEqual(edited.id, rid);
-    assert.equal(edited.published, true);
-    assert.equal(edited.source_report_id, rid);
+    assert.notEqual(edited.id, originalId);
+    assert.equal(edited.published, false);
+    assert.equal(edited.source_report_id, originalId);
+    assert.equal(
+      (await (await read("reports/current")).json()).report.id,
+      originalId,
+    );
+    assert.equal((await confirm(edited.id)).status, 200);
     assert.equal(
       (await (await read("reports/current")).json()).report.id,
       edited.id,
-      "前台确认立即更新公开报告",
+      "复核确认后更新公开报告",
     );
     assert.equal(
-      (await query("SELECT data FROM reports WHERE id=$1", [rid]))[0].data
-        .meetingFocus.risks.length,
-      0,
+      (await query("SELECT data FROM reports WHERE id=$1", [originalId]))[0]
+        .data.meetingFocus.risks[0].text,
+      "原稿风险",
       "原报告不被覆盖",
     );
     const editedData = (
@@ -614,7 +659,11 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     )[0].data;
     assert.deepEqual(editedData.stats, report.stats);
     assert.deepEqual(editedData.entries, report.entries);
-    assert.equal(editedData.meetingFocus.risks[0].manual, true);
+    assert.deepEqual(editedData.meetingFocus.risks[0], {
+      text: changes.risks[0],
+      krIds: ["k1"],
+      evidenceIds: ["l1"],
+    });
     assert.equal(
       (await (await read("reports/current")).json()).report.data.meetingFocus
         .risks[0].text,
@@ -625,12 +674,16 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
         edited.id,
       ])
     )[0];
-    assert.equal(audit.before_report_id, rid);
+    assert.equal(audit.before_report_id, originalId);
     assert.equal(audit.admin_id, aid);
     assert.ok(audit.created_at);
-    assert.deepEqual(audit.changes.risks, { before: [], after: changes.risks });
+    assert.deepEqual(audit.changes.risks, {
+      before: ["原稿风险"],
+      after: changes.risks,
+    });
+    const base = await preview(edited.id);
     const same = await (
-      await request(`admin/reports/${edited.id}/focus`, "POST", changes, cookie)
+      await editFocus(edited.id, { ...base, meetingFocus: changes })
     ).json();
     assert.equal(same.id, edited.id);
     assert.equal(same.unchanged, true);
@@ -638,26 +691,20 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
       (await query("SELECT count(*)::int AS n FROM report_focus_edits"))[0].n,
       1,
     );
-    assert.equal(
-      (await request(`admin/reports/${rid}/focus`, "POST", changes, cookie))
-        .status,
-      409,
-    );
+    assert.equal((await editFocus(originalId, firstEdit)).status, 409);
     const attempts = await Promise.all(
       ["修改甲", "修改乙"].map((text) =>
-        request(
-          `admin/reports/${edited.id}/focus`,
-          "POST",
-          { ...changes, risks: [text] },
-          cookie,
-        ),
+        editFocus(edited.id, {
+          ...base,
+          meetingFocus: { ...changes, risks: [text] },
+        }),
       ),
     );
     assert.deepEqual(attempts.map((r) => r.status).sort(), [200, 409]);
     const latestEdit = await attempts.find((r) => r.status === 200)!.json();
     assert.equal(
       (await (await read("reports/current")).json()).report.id,
-      latestEdit.id,
+      edited.id,
     );
     assert.equal(
       (await query("SELECT count(*)::int AS n FROM report_focus_edits"))[0].n,
@@ -671,21 +718,21 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     );
     assert.equal(
       (await query("SELECT count(*)::int AS n FROM publications"))[0].n,
-      1,
-      "前台调整不走后台发布流程",
+      2,
+      "保存修改不产生发布事件",
     );
-    await request(`admin/reports/${rid}/publish`, "POST", {}, cookie);
+    assert.equal((await confirm(latestEdit.id)).status, 200);
+    const rid = latestEdit.id;
+    assert.equal((await (await read("reports/current")).json()).report.id, rid);
     assert.equal(
-      (
-        await request(
-          `admin/reports/${edited.id}/focus`,
-          "POST",
-          changes,
-          cookie,
-        )
-      ).status,
+      (await request(`admin/reports/${originalId}/publish`, "POST", {}, cookie))
+        .status,
       409,
-      "只能调整当前公开报告",
+    );
+    assert.equal(
+      (await editFocus(edited.id, { ...base, meetingFocus: changes })).status,
+      409,
+      "只能调整当前公开报告或最新待复核版",
     );
     const jobId = randomUUID();
     await query(
@@ -1079,6 +1126,13 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
     assert.equal(manualReport.id, manualResult?.output.reportId);
     assert.equal(manualReport.snapshot_id, manualResult?.input.snapshotId);
     assert.notEqual(manualReport.snapshot_id, run.snapshotId);
+    assert.deepEqual(
+      await query(
+        "SELECT count(*)::int AS n FROM okr_log_krs WHERE snapshot_id=$1",
+        [manualReport.snapshot_id],
+      ),
+      [{ n: 4 }],
+    );
     assert.equal(manualReport.data.run.confirmed, undefined);
     const assistantPath = "admin/instructions/interpret";
     const ask = (text: string) =>
@@ -1454,6 +1508,79 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
       history.length + 2,
     );
     assert.equal((await (await read("reports/current")).json()).report.id, rid);
+    await t.test(
+      "同步写入关联失败整批回滚，恢复后只切换到完整快照",
+      async () => {
+        const before = (await (await read("dashboard")).json()).snapshot.id;
+        const counts = () =>
+          query(`SELECT
+        (SELECT count(*) FROM snapshots) AS snapshots,
+        (SELECT count(*) FROM okr_snapshots) AS observations,
+        (SELECT count(*) FROM okr_logs) AS logs,
+        (SELECT count(*) FROM okr_log_krs) AS links`);
+        const original = await counts();
+        const sync = async () => {
+          const id = randomUUID();
+          assert.equal(
+            (
+              await post("manual-runs", {
+                mode: "sync",
+                requestId: id,
+                configId: sourceSaved.id,
+              })
+            ).status,
+            202,
+          );
+          for (let i = 0; i < 120; i++) {
+            const job = await get("jobs/" + id);
+            if (["succeeded", "failed"].includes(job.status)) return job;
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          throw new Error("模拟同步未结束");
+        };
+        await query(
+          "ALTER TABLE okr_log_krs ADD CONSTRAINT simulated_failure CHECK(false) NOT VALID",
+        );
+        const failed = await sync();
+        assert.equal(failed.status, "failed");
+        assert.match(failed.error, /simulated_failure/);
+        assert.deepEqual(await counts(), original);
+        assert.equal(
+          (await (await read("dashboard")).json()).snapshot.id,
+          before,
+        );
+        await query(
+          "ALTER TABLE okr_log_krs DROP CONSTRAINT simulated_failure",
+        );
+        const done = await sync();
+        assert.equal(done.status, "succeeded", done.error);
+        const current = (await (await read("dashboard")).json()).snapshot.id;
+        assert.notEqual(current, before);
+        assert.equal(done.output.snapshotId, current);
+        assert.deepEqual(
+          await query(
+            "SELECT count(*)::int AS n FROM okr_log_krs WHERE snapshot_id=$1",
+            [current],
+          ),
+          [{ n: 4 }],
+        );
+        const [latest] = await get("snapshots");
+        assert.equal(latest.id, current);
+        assert.equal(latest.time_gaps.count, 2);
+        assert.deepEqual(latest.time_gaps.cutoffs, ["2026-10-30"]);
+        assert.deepEqual(latest.time_gaps.reasons, ["未映射首次有效填写时间"]);
+        const friday = randomUUID();
+        await transaction((tx) => writeSnapshot(tx, friday, weeklySnapshot(1)));
+        const [incomplete] = await get("snapshots");
+        assert.equal(incomplete.id, friday);
+        assert.equal(incomplete.time_gaps.count, 6);
+        assert.deepEqual(incomplete.time_gaps.cutoffs, [
+          "2026-12-04",
+          "2026-12-11",
+          "2026-12-18",
+        ]);
+      },
+    );
     await request("admin/session", "DELETE", undefined, cookie);
     assert.equal(
       (await request("admin/jobs", "GET", undefined, cookie)).status,

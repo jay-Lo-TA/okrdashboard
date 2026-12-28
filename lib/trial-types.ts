@@ -22,6 +22,11 @@ export type TrialJob = {
   input: {
     snapshotId: string;
     modelId: string;
+    weekVersionId?: string;
+    weekKind?: string;
+    legacy?: boolean;
+    purpose?: string;
+    extracted?: string;
     start: string;
     end: string;
     statuses: string[];

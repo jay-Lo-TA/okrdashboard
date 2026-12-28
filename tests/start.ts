@@ -13,13 +13,12 @@ await db.transaction(applyMigrations);
 process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
 const graph = await demoGraph();
 graph.snapshot.source = "https://example.feishu.cn/base/test";
-const snapshot = normalize(source, raw, {
+const reportInput = normalize(source, raw, {
   objectives: 1,
   keyResults: 1,
   people: 1,
   logs: 1,
 });
-snapshot.graph = graph;
 await db.query(
   "INSERT INTO admins(id,username,password_hash,role) VALUES($1,$2,$3,'admin')",
   [randomUUID(), "admin", hashPassword("test-password-123")],
@@ -37,11 +36,18 @@ const model = {
 };
 await seedPreview(
   db,
-  snapshot,
+  {
+    graph,
+    logs: [],
+    raw: {},
+    source: String(graph.snapshot.source),
+    extractedAt: String(graph.snapshot.extractedAt),
+    versions: {},
+  },
   model,
   { start: run.start, end: run.end, statuses: run.statuses },
   mockModel(),
-  normalize(source, raw, {}),
+  reportInput,
 );
 const port = Number(process.env.OKR_BROWSER_PORT || 3110);
 const databasePort = Number(process.env.OKR_BROWSER_DB_PORT || 55442);

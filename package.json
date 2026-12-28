@@ -8,8 +8,14 @@
     "start": "next start --hostname 0.0.0.0",
     "worker": "node --env-file-if-exists=.env --import tsx scripts/worker.ts",
     "migrate": "node --env-file-if-exists=.env --import tsx scripts/migrate.ts",
+    "backfill:snapshots": "node --import tsx scripts/backfill-snapshots.ts",
+    "backfill:reports": "node --import tsx scripts/backfill-reports.ts",
     "admin:create": "node --env-file-if-exists=.env --import tsx scripts/create-admin.ts",
     "test": "tsx --test tests/*.test.ts",
+    "lint": "eslint . --max-warnings 0",
+    "lint:fix": "npm run lint -- --fix --prune-suppressions",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit",
     "test:browser": "playwright test",
     "dev:local": "node --import tsx scripts/dev-local.ts"
@@ -26,13 +32,19 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.11",
     "@electric-sql/pglite-socket": "^0.2.14",
+    "@eslint/js": "10.0.1",
+    "@next/eslint-plugin-next": "16.4.6",
     "@playwright/test": "^1.56.1",
     "@types/node": "^24.10.0",
     "@types/pg": "^8.15.6",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.15.1",
     "prettier": "^3.9.10",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "typescript-eslint": "8.77.0"
   },
   "type": "module"
 }

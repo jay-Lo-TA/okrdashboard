@@ -339,6 +339,29 @@ test("校验原因精确反馈给模型修正，失败保留字段路径而非�
     /risks\[0\]\.evidenceIds\[0\]/,
   );
 });
+test("KR 分析返回空证据时要求模型修正，不能保存为可复核原稿", async () => {
+  let attempts = 0;
+  const report = await generate(
+    snapshot(),
+    run,
+    model,
+    defaultSystemInstruction,
+    1,
+    async () => {},
+    async (url, init) => {
+      const response = await mockModel()(url, init);
+      if (modelInput(init).phase !== "krAnalysis" || ++attempts > 1)
+        return response;
+      const result = JSON.parse(
+        (await response.json()).choices[0].message.content,
+      );
+      result.items[0].evidenceIds = [];
+      return modelResponse(result);
+    },
+  );
+  assert.equal(attempts, 2);
+  assert.deepEqual(report.entries[0].analysis.evidenceIds, ["l1"]);
+});
 test("模型请求携带配置并执行对应 JSON Schema 校验", async () => {
   const custom = structuredClone(defaultOutputSchema) as any;
   custom.krAnalysis.properties.items.items.properties.summary.maxLength = 2;

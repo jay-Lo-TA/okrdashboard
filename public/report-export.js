@@ -8,7 +8,9 @@ function installReportNavigation(view) {
     const target = document.getElementById(id);
     if (!target || !view.contains(target)) return;
     // Keep keyboard focus on the first KR while showing its group heading.
-    const start = target.closest(".owner-group") || target;
+    const start = target.matches(".progress-log")
+      ? target
+      : target.closest(".owner-group") || target;
     const top =
       start.getBoundingClientRect().top -
       view.getBoundingClientRect().top +
@@ -23,12 +25,18 @@ function installReportNavigation(view) {
     const link = event.target.closest('a[href^="#"]');
     if (!link) return;
     event.preventDefault();
+    link.closest("dialog")?.close();
     jump(decodeURIComponent(link.hash.slice(1)));
   });
   view.addEventListener("change", (event) => {
-    if (event.target.matches(".owner-select")) jump(event.target.value);
+    if (!event.target.matches(".owner-select")) return;
+    // Joint owners can share a destination. Keep the exact option throughout
+    // the smooth jump, including while other groups cross the top edge.
+    selected = event.target.selectedOptions[0];
+    jumping = true;
+    jump(selected.value);
   });
-  let groups, links, select, bar, current;
+  let groups, links, select, bar, current, selected, jumping;
   function highlight() {
     if (!bar || view.hidden) return;
     const boundary = bar.getBoundingClientRect().bottom + 64;
@@ -39,6 +47,8 @@ function installReportNavigation(view) {
       group && group.getBoundingClientRect().top <= boundary
         ? group.querySelector(".kr-item").id
         : "";
+    if (jumping && next !== selected.value) return;
+    jumping = false;
     if (next === current) return;
     current = next;
     for (const link of links) {
@@ -46,7 +56,8 @@ function installReportNavigation(view) {
         link.setAttribute("aria-current", "location");
       else link.removeAttribute("aria-current");
     }
-    select.value = current;
+    if (current === selected?.value) selected.selected = true;
+    else select.value = current;
   }
   function update() {
     bar = view.querySelector(".topbar");
@@ -54,20 +65,23 @@ function installReportNavigation(view) {
     links = view.querySelectorAll(".owner-jump");
     select = view.querySelector(".owner-select");
     current = null;
+    selected = null;
+    jumping = false;
     highlight();
   }
   view.addEventListener("report:updated", update);
   view.addEventListener("scroll", highlight, { passive: true });
+  view.addEventListener("scrollend", () => {
+    jumping = false;
+    highlight();
+  });
   new ResizeObserver(highlight).observe(view);
   update();
 }
 installReportNavigation(view);
 view.addEventListener("click", (event) => {
   if (!event.target.closest(".report-download-button")) return;
-  if (view.dataset.editingFocus) {
-    alert("请先确认或取消正在编辑的例会重点，再下载报告。");
-    return;
-  }
+  if (view.dataset.editing) return;
   // Export the displayed version, including confirmed manual changes, without
   // fetching a newer report or carrying any dashboard data or admin controls.
   const copy = view.cloneNode(true);
@@ -80,10 +94,11 @@ view.addEventListener("click", (event) => {
       "dialog,.report-edit-controls,.meeting-edit-button,.report-download-button",
     )
     .forEach((el) => el.remove());
-  const range = copy
+  const dates = copy
     .querySelector("#report-summary")
-    .textContent.match(/\d{4}-\d{2}-\d{2} 至 \d{4}-\d{2}-\d{2}/)?.[0];
-  const title = `进度日志汇总${range ? "_" + range.replace(" 至 ", "至") : ""}`;
+    .textContent.match(/\d{4}-\d{2}-\d{2}/g);
+  const title =
+    "进度日志汇总" + (dates?.length >= 2 ? `_${dates[0]}至${dates[1]}` : "");
   const output = document.implementation.createHTMLDocument(title);
   output.documentElement.lang = "zh-CN";
   const charset = output.createElement("meta");

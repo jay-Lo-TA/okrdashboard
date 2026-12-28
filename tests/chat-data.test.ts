@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { applyMigrations } from "../lib/migrations";
+import { writeObservations } from "../lib/okr-snapshot";
 import { generate } from "../lib/reports";
 import { renderReport } from "../lib/render";
 import { encrypt } from "../lib/security";
@@ -34,6 +35,16 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
 
   const old = snapshot(),
     current = snapshot();
+  (old.raw.people as unknown[]).push(
+    { record_id: "p2", fields: { name: "负责人" } },
+    { record_id: "p3", fields: { name: "协作人" } },
+  );
+  old.graph.nodes.k1.owner = "负责人；协作人";
+  old.graph.nodes.k1.ownerIds = ["p1", "p3"];
+  (old.raw.keyResults as { fields: { owner: string[] } }[])[0].fields.owner = [
+    "p1",
+    "p3",
+  ];
   const graphId = randomUUID(),
     reportId = randomUUID();
   const period = { start: run.start, end: run.end };
@@ -42,7 +53,11 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
   current.graph.nodes.k1.title = "当前共享 KR";
   current.graph.nodes.k1.description = "无关节点字段";
   current.graph.nodes.k3.owner = "负责人";
-  current.raw = { people: "原始整表" };
+  current.raw = {
+    people: [
+      { record_id: "p1", fields: { name: "负责人", account: "原始整表" } },
+    ],
+  };
   current.logs[0].body = "未发布填报";
   for (const id of ["k4", "k5"]) {
     old.graph.nodes[id] = {
@@ -61,6 +76,11 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
     body: "到期日说明",
     krIds: ["k1"],
   });
+  const adminId = randomUUID();
+  await query(
+    "INSERT INTO admins(id,username,password_hash,role) VALUES($1,'admin','unused','admin')",
+    [adminId],
+  );
   const publish = async (id: string, statuses = run.statuses) => {
     const report = await generate(
       old,
@@ -81,6 +101,10 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
       run.snapshotId,
       report,
     ]);
+    await query(
+      "INSERT INTO publications(id,report_id,admin_id) VALUES($1,$2,$3)",
+      [randomUUID(), id, adminId],
+    );
     await query("UPDATE app_state SET report_id=$1 WHERE id=1", [id]);
     return report;
   };
@@ -90,6 +114,7 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
     graphId,
     current,
   ]);
+  await db.transaction((tx) => writeObservations(tx, run.snapshotId, old));
   await query("UPDATE app_state SET snapshot_id=$1 WHERE id=1", [graphId]);
   const published = await publish(reportId);
   const draft = structuredClone(published);
@@ -201,6 +226,17 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
   assert.equal(entry.logs?.[1].body, "到期日说明");
   assert.equal(entry.signals.delay, "未提及");
   const overview = await queryPublished({ kind: "logs" });
+  await query(
+    "ALTER VIEW published_reports RENAME COLUMN data TO archived_data",
+  );
+  try {
+    assert.deepEqual(await queryPublished({ kind: "stats", period }), stats);
+    assert.deepEqual(await queryPublished({ kind: "logs", node: "k1" }), logs);
+  } finally {
+    await query(
+      "ALTER VIEW published_reports RENAME COLUMN archived_data TO data",
+    );
+  }
   assert.doesNotMatch(
     JSON.stringify([overview, stats, mismatch]),
     /本周无进展|到期日说明/,
@@ -220,8 +256,6 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
   assert.equal(noPercent.kind, "logs");
   assert.equal(noPercent.entries[0].reportedProgress, undefined);
   old.logs = [];
-  old.graph.nodes.k1.owner = "负责人；协作人";
-  old.graph.nodes.k1.ownerIds = ["p1", "p3"];
   await publish(randomUUID(), ["进行中", ""]);
   const empty = await queryPublished({ kind: "stats" });
   assert.equal(empty.status, "ok");

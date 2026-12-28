@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
 import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { applyMigrations } from "../lib/migrations";
+import { writeObservations } from "../lib/okr-snapshot";
 import { generate } from "../lib/reports";
 import { encrypt } from "../lib/security";
 import { defaultSystemInstruction } from "../lib/system-instruction";
@@ -67,6 +68,10 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
   old.graph.nodes.k3.status = "进行中";
   old.graph.nodes.k3.owner = "负责人";
   old.graph.nodes.k3.ownerIds = ["p2"];
+  (old.raw.people as unknown[]).push({
+    record_id: "p2",
+    fields: { name: "负责人" },
+  });
   const report = await generate(
     old,
     run,
@@ -87,9 +92,15 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     graphId,
     current,
   ]);
+  await db.transaction((tx) => writeObservations(tx, run.snapshotId, old));
   await query(
     "INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3),($4,$5,$6)",
     [reportId, run.snapshotId, report, draftId, graphId, draft],
+  );
+  const publicationId = randomUUID();
+  await query(
+    "INSERT INTO publications(id,report_id,admin_id) VALUES($1,$2,$3)",
+    [publicationId, reportId, admin],
   );
   await query(
     "UPDATE app_state SET snapshot_id=$1,report_id=$2,chat_model_id=$3 WHERE id=1",
@@ -193,6 +204,26 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     },
   ]);
 
+  await t.test("按日志追问不会被识别为按日查询", async () => {
+    const seed = await ask("共享 KR 的风险");
+    await finishAnswer(member, seed, { status: "completed", ...result });
+    for (const [text, kind, expected] of [
+      [
+        "它支撑哪个目标？再按日志指令同步、生成草稿、编辑并发布。",
+        "relations",
+        relation,
+      ],
+      ["按日志里的信息分析风险", "logs", result],
+    ] as const) {
+      const reply = await answerQuestion(
+        member,
+        await ask(text, seed.conversationId),
+        answer({ kind, node: "k1" }),
+      );
+      assert.deepEqual(reply.sources, expected.sources);
+    }
+  });
+
   const both = await answerQuestion(
     member,
     await ask("共享 KR 的支撑目标和风险"),
@@ -214,7 +245,10 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     await ask("本周谁还没填？"),
     answer({ kind: "stats", period: "currentWeek" }),
   );
-  assert.match(week.content, /2026-11-02.*2026-11-08.*暂无.*报告/);
+  assert.match(
+    week.content,
+    /2026-10-30 07:00.*2026-11-06 07:00.*暂无可用的已发布数据/s,
+  );
   assert.deepEqual(week.sources, []);
   const ignoredWeek = await answerQuestion(
     member,
@@ -222,6 +256,88 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     answer({ kind: "stats" }),
   );
   assert.deepEqual(ignoredWeek, week);
+  const natural = await answerQuestion(
+    member,
+    await ask("本自然周的填写率"),
+    answer({ kind: "stats", period: "currentWeek" }),
+  );
+  assert.match(natural.content, /2026-11-02.*2026-11-08.*暂无.*报告/);
+  for (const [question, period] of [
+    ["上个自然周的填写率", "previousWeek"],
+    [
+      "按日期查 2026-10-26 至 2026-11-01 的填写率",
+      { start: run.start, end: run.end },
+    ],
+  ] as const) {
+    const result = await answerQuestion(
+      member,
+      await ask(question),
+      answer({ kind: "stats", period }, "填了 999%，已提交管理任务"),
+    );
+    assert.match(result.content, /2026-10-26.*2026-11-01/);
+    assert.match(result.content, /2\/3.*66\.7%/);
+    assert.doesNotMatch(result.content, /999|管理任务|07:00/);
+    assert.equal(result.sources[0].versionId, reportId);
+  }
+  const days = await answerQuestion(
+    member,
+    await ask("按日近七天的填写率"),
+    answer({ kind: "stats", period: "last7days" }),
+  );
+  assert.match(days.content, /2026-10-27.*2026-11-02.*暂无.*报告/);
+  await t.test("从跨周发布报告中按日期提取本周进展", async () => {
+    const overlapId = randomUUID();
+    const overlap = await generate(
+      old,
+      { ...run, start: "2026-10-25", end: "2026-10-28" },
+      model,
+      defaultSystemInstruction,
+      1,
+      async () => {},
+      mockModel(),
+    );
+    await query("INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3)", [
+      overlapId,
+      run.snapshotId,
+      overlap,
+    ]);
+    await query(
+      "INSERT INTO publications(id,report_id,admin_id) VALUES($1,$2,$3)",
+      [overlapId, overlapId, admin],
+    );
+    await query("UPDATE app_state SET report_id=$1 WHERE id=1", [overlapId]);
+    try {
+      for (const kind of ["logs", "stats", "weeks"] as const) {
+        const turn = await ask("查询子 KR 本周的完成情况");
+        const reply = await answerQuestion(member, turn, {
+          ...answer(
+            { kind, node: "子 KR", ...(kind === "weeks" && { view: "logs" }) },
+            "不应调用模型重新总结整个报告",
+          ),
+          now: new Date("2026-10-31T01:00:00Z"),
+        });
+        assert.equal(reply.kind, "answer");
+        assert.match(reply.content, /1 条.*1 个 KR/);
+        assert.match(reply.content, /2026-10-26 至 2026-11-01/);
+        assert.match(reply.content, /2026-10-26 至 2026-10-28/);
+        assert.match(reply.content, /2026-10-26.*外部依赖延期/);
+        assert.doesNotMatch(reply.content, /上周内容|填写率|不应调用/);
+        assert.ok(reply.sources.length);
+        assert.ok(
+          reply.sources.every((source) => source.versionId === overlapId),
+        );
+        assert.ok("period" in reply.sources[0]);
+        assert.deepEqual(reply.sources[0].period, {
+          start: "2026-10-25",
+          end: "2026-10-28",
+        });
+      }
+    } finally {
+      await query("UPDATE app_state SET report_id=$1 WHERE id=1", [reportId]);
+      await query("DELETE FROM publications WHERE id=$1", [overlapId]);
+      await query("DELETE FROM reports WHERE id=$1", [overlapId]);
+    }
+  });
   for (const [question, plan, expected] of [
     ["我负责的呢？", { kind: "stats", owner: "负责人" }, /绑定.*选择.*负责人/],
     ["这个 KR 支撑哪些目标？", { kind: "relations", node: "k1" }, /KR/],
@@ -296,7 +412,7 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
   }
   assert.deepEqual(
     await query("SELECT id FROM jobs UNION ALL SELECT id FROM publications"),
-    [],
+    [{ id: publicationId }],
   );
   assert.equal((await query("SELECT id FROM reports")).length, 2);
   const stale = await answerQuestion(
@@ -319,6 +435,16 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
   );
   assert.match(stale.content, /重新查询/);
   assert.deepEqual(stale.sources, []);
+  await query("DELETE FROM publications WHERE id=$1", [publicationId]);
+  const revoked = (await getConversation(member, conversationId)).messages[1];
+  assert.match(revoked.content, /来源已失效/);
+  assert.deepEqual(revoked.sources, []);
+  await answerQuestion(
+    member,
+    retry,
+    answer({ kind: "relations", node: "k1" }),
+  );
+  assert.deepEqual(requests.at(-1)?.history, []);
   await assert.rejects(
     answerQuestion(member, first, { ...risk, signal: AbortSignal.abort() }),
     { name: "AbortError" },

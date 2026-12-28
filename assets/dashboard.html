@@ -43,14 +43,37 @@ button{cursor:pointer}
 @media(max-width:410px){.app-hero:has(.chat-link + .admin-link) .brand-symbol{display:none}}
 @media(max-width:360px){.app-brand{gap:6px;font-size:14px}.brand-symbol{display:none}}
 .app-main{flex:1;min-height:0;display:flex;flex-direction:column}
-.preview-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;border-top:1px solid var(--line);padding:10px clamp(16px,3vw,32px);background:#f0f5f3}
-.preview-bar a{color:#285b4d;text-underline-offset:3px}
+.preview-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 20px;border-top:1px solid var(--line);padding:12px var(--gutter);background:#edf5f1}
+.preview-bar a,.review-history a{color:#22624f;text-underline-offset:3px}
 .preview-bar strong{font-weight:650}
-.preview-bar p{flex-basis:100%;margin:0;color:#333c38}
-.preview-bar button{margin-inline-start:auto;padding:6px 14px;background:#245749;color:white;border:1px solid #245749;border-radius:6px}
-.preview-bar button:not(:disabled):hover{background:#184437}
-.preview-bar button:disabled{background:#e4ede8;color:#415d52;border-color:#d0ded6;cursor:default}
-@media(max-width:620px){.preview-bar{font-size:12px}}
+.review-period,.preview-bar p{font-size:12px;color:#486458}
+.preview-bar p{flex-basis:100%;margin:0}
+.preview-bar [role=alert]{color:#9c3428}
+.review-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+.preview-bar button,.review-history button{padding:7px 14px;font-size:13px;background:white;color:var(--accent);border:1px solid #c2d8ce;border-radius:8px}
+.preview-bar button:is([data-action=save],[data-action=publish]){background:var(--accent);color:white;border-color:var(--accent);font-weight:600}
+.preview-bar button:not(:disabled):hover,.review-history button:hover{background:#124f41;color:white}
+.preview-bar button:disabled,#report-view .report-download-button:disabled{background:#e4ede8;color:#415d52;border-color:#d0ded6;cursor:default}
+.review-history{width:min(720px,calc(100vw - 32px));padding:0;border:1px solid var(--line);border-radius:14px;background:var(--paper);color:var(--ink);max-height:82dvh;overflow:auto;overscroll-behavior:contain}
+.review-history::backdrop{background:rgba(20,25,32,.35)}
+.review-history header{display:flex;align-items:center;gap:16px;background:var(--paper);padding:14px 20px;border-bottom:1px solid var(--line);position:sticky;top:0}
+.review-history strong{font-size:18px;flex:1}
+.review-history section{padding:18px 20px;border-bottom:1px solid var(--line);color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.review-history h3{font-size:14px;font-weight:600;margin:16px 0 6px;color:var(--ink)}
+.review-history ins,.review-history del{display:block;white-space:pre-wrap;padding:8px 12px}
+.review-history del{background:#fff3f0;color:#933929}
+.review-history ins{background:var(--soft);color:var(--accent);text-decoration:none}
+@media(max-width:900px){.review-actions{margin-left:0}}
+@media(max-width:620px){
+  .preview-bar{font-size:12px;gap:6px 10px;padding-block:8px}
+  .review-version{display:contents}
+  .review-period{width:100%;font-size:11px}
+  .review-actions{gap:6px}
+  .review-actions button,.review-history button{font-size:12px;padding:7px 10px}
+  .review-history header{padding:12px 14px;gap:10px}
+}
+@media screen{body:has(#report-view[hidden]) .preview-bar{display:none}}
+@media print{.review-history,.review-history::backdrop{display:none!important}}
 #canvas-view{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
 .workspace-tools{background:var(--paper);border-bottom:1px solid var(--line);padding:16px var(--gutter)}
 .tools,.tool-group,.map-controls{display:flex;align-items:center;gap:8px;min-width:0}
@@ -194,7 +217,8 @@ button{cursor:pointer}
 #report-view .meeting-column ul{list-style:none;margin:0;padding:0 18px;flex:1;min-height:0;overflow:hidden}
 #report-view .meeting-column li{font-size:14px;line-height:26px;overflow-wrap:anywhere;white-space:pre-wrap}
 #report-view .meeting-column small,#report-view .meeting-empty{color:var(--muted)}
-#report-view .meeting-column small{font-size:11px;margin-left:6px}
+#report-view .meeting-column small,#report-view .revision-note{font-size:11px;margin-left:6px}
+#report-view .revision-note{color:var(--accent);font-weight:500;white-space:nowrap}
 #report-view .meeting-column li p{display:inline}
 #report-view .meeting-column li:not(.meeting-empty)::before{content:"";display:inline-block;width:5px;height:5px;margin:0 10px 3px 0;background:var(--signal);border-radius:50%}
 @media screen{
@@ -207,17 +231,7 @@ button{cursor:pointer}
 #report-view .legacy-focus p{padding:8px 0;border-bottom:1px solid var(--line)}
 #report-view .meeting-edit-button,#report-view .meeting-details-button{border:1px solid var(--line);border-radius:8px;color:var(--accent);background:white;font:inherit;font-weight:500;font-size:12px;padding:4px 10px;white-space:nowrap}
 #report-view .meeting-column button:hover:not(:disabled),#report-view .meeting-detail-dialog button:hover{background:var(--soft);color:var(--accent)}
-#report-view .meeting-edit-button:disabled{opacity:.4;cursor:default}
-#report-view .meeting-column-editor{padding:12px}
-#report-view .meeting-column-editor p,#report-view .report-edit-message{font-size:11px;color:var(--muted);margin:0 0 10px;overflow-wrap:anywhere}
-#report-view .meeting-column-editor textarea{display:block;width:100%;min-height:190px;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);font:inherit;font-size:12px;line-height:1.8;resize:vertical;margin-bottom:10px}
-#report-view .meeting-column-editor button{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);padding:7px 12px;margin:0 6px 8px 0}
-#report-view .meeting-column-editor button[type=submit]{background:var(--accent);color:var(--paper)}
-#report-view .meeting-column-editor button:disabled{opacity:.5;cursor:default}
-#report-view .meeting-column-editor [role=alert]{color:#9c2525}
-#report-view .meeting-column ul[hidden]{display:none}
-@media print{#report-view .report-edit-controls{display:none!important}#report-view .meeting-column ul[hidden]{display:block}}
-
+@media print{#report-view .report-edit-controls{display:none!important}}
 #report-view .meeting-detail-hint{font-size:11px;color:var(--muted);padding:0 16px 8px;margin-top:auto;text-align:right;flex-shrink:0}
 @media screen and (max-width:620px){
   #report-view .meeting-column{height:180px}
@@ -226,8 +240,29 @@ button{cursor:pointer}
   #report-view .meeting-column li:only-child{-webkit-line-clamp:4}
   #report-view .meeting-detail-hint{display:none}
 }
-#report-view .meeting-column:has(.meeting-column-editor){height:auto}
-#report-view .meeting-column:has(.meeting-column-editor) .meeting-detail-hint{display:none}
+@media screen{
+  #report-view[data-report-preview=true] .meeting-column{height:auto;padding-bottom:4px}
+  #report-view[data-report-preview=true] .meeting-column ul{max-height:none;overflow:visible}
+  #report-view[data-report-preview=true] .meeting-column li{white-space:pre-wrap;overflow:visible;display:block;margin-bottom:12px}
+  #report-view[data-report-preview=true] .meeting-column .meeting-detail-hint,
+  #report-view .meeting-column li p:has(+.review-input),
+  #report-view .meeting-column:has(.review-input) .meeting-details-button,
+  #report-view .meeting-column li:has(.review-input)::before,
+  #report-view :is(p,span):has(+.review-input){display:none}
+  #report-view .focus-evidence{display:flex;gap:4px 14px;flex-wrap:wrap;color:var(--muted);font-size:12px;line-height:1.6;padding:5px 0}
+  #report-view .focus-evidence a{color:var(--accent);text-decoration:underline;text-underline-offset:3px}
+  #report-view .evidence-note{display:inline-block;padding:1px 6px;background:var(--soft);color:var(--accent);border-radius:4px}
+  #report-view .review-input{display:block;width:100%;padding:8px 10px;border:1px solid #b5cec2;border-radius:8px;background:#fcfefd;font-size:14px;line-height:1.6;color:var(--ink);resize:vertical}
+  #report-view .review-input:focus{outline:2px solid var(--accent);outline-offset:1px;background:white}
+  #report-view .review-input[data-field=summary]{margin-bottom:16px}
+  #report-view[data-editing] .signal{margin-bottom:10px}
+  #report-view[data-editing] .signal dt{padding-top:6px}
+  #report-view[data-editing] .kr-body{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media screen and (max-width:760px){
+  #report-view[data-editing] .kr-body{grid-template-columns:minmax(0,1fr)}
+  #report-view .review-input{font-size:16px}
+}
 #report-view .meeting-detail-dialog{width:min(760px,calc(100vw - 32px));max-width:none;height:auto;max-height:min(680px,80dvh);margin:auto;padding:0;border:1px solid var(--line);border-radius:14px;background:var(--paper);color:var(--ink);box-shadow:0 20px 70px rgba(20,25,32,.2)}
 #report-view .meeting-detail-dialog[open]{display:flex;flex-direction:column}
 #report-view .meeting-detail-dialog::backdrop{background:rgba(20,25,32,.35)}
@@ -272,17 +307,53 @@ button{cursor:pointer}
 #report-view .signal{display:grid;grid-template-columns:54px minmax(0,1fr);gap:8px;margin-bottom:5px}
 #report-view .signal:last-child{margin:0}
 #report-view .signal dt{color:var(--muted);font-size:12px;white-space:nowrap}
-#report-view .signal dd{margin:0;overflow-wrap:anywhere}
+#report-view .signal dd{margin:0;overflow-wrap:anywhere;white-space:pre-wrap}
+#report-view .ai-summary{margin-bottom:16px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px}
+.report-time{white-space:nowrap}
+#report-view .log-meta time{white-space:nowrap}
 #report-view summary{cursor:pointer}
 #report-view summary:hover{color:var(--ink)}
 #report-view .progress-log+.progress-log{margin-top:14px;border-top:1px solid var(--line);padding-top:12px}
-#report-view .log-meta{font-size:12px;color:var(--muted);margin-bottom:5px}
+#report-view .log-meta{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;font-size:12px;color:var(--muted);margin-bottom:5px;overflow-wrap:anywhere}
 #report-view .progress-log-text{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:var(--ink)}
 #report-view .method{padding:17px 20px;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 #report-view .method li{padding-bottom:8px}
 #report-view .method li:last-child{padding:0}
 #report-view .method ol,#report-view .method ul{padding-left:19px;margin:0}
 #report-view .footer{border-top:1px solid var(--line);padding-top:18px;margin-top:26px;color:var(--muted);font-size:11px;display:flex;justify-content:space-between;gap:16px}
+#report-view :is(.week-release,.week-evidence,.log-evidence,.week-supplements,.week-gap,.week-change,.gap-focus){overflow-wrap:anywhere}
+#report-view .review-suggestion{margin:8px 0 12px;padding:10px 12px;border-left:3px solid #75a894;font-size:13px;line-height:1.7;color:#265e50;background:#edf5f1;overflow-wrap:anywhere;white-space:pre-wrap}
+#report-view .meeting-column .review-suggestion{margin:0 16px 12px}
+#report-view .review-suggestion button,#report-view .gap-focus button{margin-top:6px}
+#report-view .review-suggestion a{text-decoration:underline;text-underline-offset:3px}
+.preview-bar p{overflow-wrap:anywhere}
+@media screen and (max-width:720px){
+  .review-actions button{font-size:12px;padding:5px 8px}
+  .preview-bar{max-height:42dvh;overflow:auto}
+}
+@media screen and (max-height:540px){
+  .app-header:has(.preview-bar){max-height:51dvh;overflow:auto}
+}
+#report-view .week-release{display:flex;gap:4px 20px;flex-wrap:wrap;align-items:center;margin-bottom:10px;color:var(--muted);font-size:13px}
+#report-view .week-release strong,#report-view .week-evidence summary,#report-view .log-evidence summary{color:var(--accent)}
+#report-view .week-evidence,#report-view .log-evidence{margin-top:10px;font-size:13px;color:var(--muted);line-height:1.8}
+#report-view .log-evidence{font-size:12px}
+#report-view .week-evidence ul{padding-left:18px;margin:4px 0}
+#report-view .week-supplements{border-block:1px solid var(--line);padding:16px 0}
+#report-view .week-supplements .section-heading{flex-wrap:wrap;gap:4px 12px;margin-bottom:6px}
+#report-view .week-supplements p,#report-view .empty-log{font-size:13px;color:var(--muted)}
+#report-view .week-supplements article{padding:12px 0 4px}
+#report-view .week-supplements article+article{border-top:1px solid var(--line);margin-top:8px}
+#report-view .week-change,#report-view .week-gap{margin:14px 0;padding:12px 16px;background:#fff5de;border-left:3px solid #b97924;color:#794914;font-size:13px}
+#report-view .gap-focus{padding:16px 0;border-bottom:1px solid var(--line)}
+#report-view .gap-focus ul{list-style:none;padding:0;margin:0;white-space:pre-wrap}
+#report-view .gap-focus li{margin-top:8px}
+#report-view:not([data-editing]) .gap-focus:has(ul:empty){display:none}
+#report-view :is([data-log-id],[data-missing-id]):focus{outline:2px solid var(--accent);outline-offset:-2px}
+@media(max-width:720px){
+  #report-view .log-meta time{white-space:normal;overflow-wrap:anywhere}
+  #report-view .section-heading{flex-wrap:wrap;gap:4px 12px}
+}
 #report-view .table-wrap{overflow:auto}
 @media(max-width:950px){
   #report-view .layout{grid-template-columns:1fr}
@@ -355,6 +426,7 @@ button{cursor:pointer}
 }
 
   </style>
+  __WEEK_STYLE__
 </head>
 <body>
   <header class="app-header">
@@ -398,23 +470,56 @@ button{cursor:pointer}
       </div>
       <footer class="canvas-footer"><p class="interaction-hint">拖动节点调整位置 · 拖动空白移动画布 · Ctrl/⌘ + 滚轮缩放</p><p class="source-note">__SOURCE__</p></footer>
     </section>
+    <div id="report-sections" data-default="__REPORT_DEFAULT__" role="group" aria-label="进度日志视图" hidden>
+      <button type="button" data-section="weekly" aria-controls="report-view">周日志</button>
+      <button type="button" data-section="weeks" aria-controls="week-view">每周填写率</button>
+      <button type="button" data-section="daily" aria-controls="report-view">__DAILY_LABEL__</button>
+    </div>
+    <div id="week-publications" hidden>
+      <label>近六个月周日志<select aria-label="近六个月周日志"></select></label>
+      <span></span>
+      <a href="/dashboard?view=report&amp;section=weekly">回到当前周报</a>
+    </div>
     <section data-report-id="__REPORT_ID__" data-report-preview="__REPORT_PREVIEW__" id="report-view" role="tabpanel" aria-labelledby="report-tab" tabindex="0" hidden>__REPORT__</section>
+    <section id="week-view" role="tabpanel" aria-labelledby="report-tab" tabindex="0" hidden>
+      <div class="week-wrap">
+        <header class="week-heading">
+          <div><h1>每周填写率</h1><p>统计区间和应填范围以各期规则为准（北京时间）</p></div>
+          <div class="week-filters" hidden>
+            <label>部门<select name="dept" aria-label="部门"></select></label>
+            <label>负责人<select name="owner" aria-label="负责人"></select></label>
+          </div>
+        </header>
+        <div id="week-message" role="status">正在读取每周填写率…</div>
+        <div id="week-content" hidden>
+          <section class="week-trend" aria-label="每周填写率趋势">
+            <div class="week-range">
+              <strong id="week-dates"></strong>
+              <div>
+                <button type="button" data-action="earlier" aria-label="前 12 期"><span>前 12 期</span></button>
+                <button type="button" data-action="latest">最近 12 期</button>
+                <button type="button" data-action="later" aria-label="后 12 期"><span>后 12 期</span></button>
+              </div>
+            </div>
+            <div id="week-axis" role="group" aria-label="选择统计期"></div>
+          </section>
+          <section id="week-summary" aria-label="本期填写概况"></section>
+          <section id="week-roster" aria-label="本期应填清单"></section>
+        </div>
+      </div>
+    </section>
   </div>
 <script id="dataset" type="application/json">__DATASET__</script>
 <script>
 let activeView='';
 const D=JSON.parse(document.getElementById('dataset').textContent),N=D.nodes,map=document.getElementById('map'),branches=document.getElementById('branches'),vp=document.getElementById('viewport'),svg=document.getElementById('lines');let collapsed=new Set(Object.values(N).filter(n=>n.children.length).map(n=>n.id));let links=[],scale=1,matches=[],index=-1;const nodePositions=new Map();let selectedKey=null;const el=(tag,cls,txt)=>{let x=document.createElement(tag);x.className=cls||'';if(txt!==undefined)x.textContent=txt;return x};
 const statusFilter=document.getElementById('status-filter');let visibleNodes=null,statusSavedCollapsed=null;
-const parentIds=new Map();
-for(const n of Object.values(N))for(const child of n.children){if(!parentIds.has(child))parentIds.set(child,[]);parentIds.get(child).push(n.id)}
-const statuses=[...new Set(Object.values(N).filter(n=>n.type!=='a').map(n=>n.status.trim()))].sort();
-for(const status of statuses){const option=document.createElement('option');option.value=status||'__empty';option.textContent=status||'未填写状态';statusFilter.append(option)}
+const parentIds=new Map(Object.entries(D.parents));
+for(const {status} of D.filters){const option=document.createElement('option');option.value=status||'__empty';option.textContent=status||'未填写状态';statusFilter.append(option)}
 function applyStatusFilter(){
-  const value=statusFilter.value;visibleNodes=value?new Set():null;let count=0;
-  if(visibleNodes){
-    const include=id=>{if(visibleNodes.has(id))return;visibleNodes.add(id);for(const parent of parentIds.get(id)||[])include(parent)};
-    for(const n of Object.values(N))if(n.type!=='a'&&(n.status.trim()||'__empty')===value){count++;include(n.id)}
-  }
+  const value=statusFilter.value,filter=D.filters.find(f=>(f.status||'__empty')===value);
+  visibleNodes=filter?new Set(filter.ids):null;
+  const count=filter?.count;
   document.getElementById('filter-count').textContent=value?`匹配 ${count} 个节点 · 保留祖先路径`:'';
   if(value){if(!statusSavedCollapsed)statusSavedCollapsed=new Set(collapsed);collapsed.clear()}
   else if(statusSavedCollapsed){collapsed=statusSavedCollapsed;statusSavedCollapsed=null;if(search.value.trim())collapsed.clear()}
@@ -861,32 +966,42 @@ render();
 
 // Each mounted view owns its scroll position; the canvas keeps its original state.
 const canvasView=document.getElementById('canvas-view'),reportView=document.getElementById('report-view');
+const weekView=document.getElementById('week-view'),sections=document.getElementById('report-sections');
 const viewTabs=[...document.querySelectorAll('.view-tab')];
 const viewScroll={},syncView=__SYNC_VIEW__;
 function switchView(view,push=true){
-  if(view===activeView)return;
+  const params=new URLSearchParams(location.search);
+  const section=syncView?(params.get('section')||(params.has('anchor')?'daily':sections.dataset.default)):'daily';
+  const weeks=section==='weeks';
+  const reportPanel=weeks?weekView:reportView;
+  if(view===activeView&&(view==='canvas'||(!reportPanel.hidden&&reportView.dataset.section===section)))return;
   if(syncView&&push){
     const url=new URL(location.href);
     url.searchParams.set('view',view);
     history.pushState(history.state,'',url);
   }
-  const previous=activeView==='canvas'?vp:reportView;
-  if(activeView)viewScroll[activeView]={left:previous.scrollLeft,top:previous.scrollTop};
+  const previous=activeView==='canvas'?vp:weekView.hidden?reportView:weekView;
+  if(activeView)viewScroll[previous.id]={left:previous.scrollLeft,top:previous.scrollTop};
   activeView=view;
-  canvasView.hidden=view!=='canvas';reportView.hidden=view!=='report';
+  reportView.dataset.section=section;
+  canvasView.hidden=view!=='canvas';reportView.hidden=view!=='report'||weeks;
+  weekView.hidden=view!=='report'||!weeks;
+  sections.hidden=!syncView||view!=='report';
+  for(const button of sections.children)button.setAttribute('aria-pressed',String(button.dataset.section===section));
+  document.getElementById('report-tab').setAttribute('aria-controls',reportPanel.id);
   for(const tab of viewTabs){const selected=tab.dataset.view===view;tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1}
   document.title='OKR Dashboard · '+(view==='canvas'?'关系图':'进度日志');
   cancelAnimationFrame(canvasFrame);canvasFrame=0;
   beamContext.clearRect(0,0,beamCanvas.width,beamCanvas.height);
   requestAnimationFrame(()=>{
     if(view!==activeView)return;
-    const saved=viewScroll[view];
+    const saved=viewScroll[view==='canvas'?vp.id:reportPanel.id];
     if(view==='canvas'){
       if(saved){draw();vp.scrollLeft=saved.left;vp.scrollTop=saved.top}
       else initialView();
       resizeCanvas();queueBeamFrame();
-    }else if(saved)reportView.scrollTo({left:saved.left,top:saved.top,behavior:'instant'});
-    if(syncView&&!saved)locateSource();
+    }else if(saved)reportPanel.scrollTo({left:saved.left,top:saved.top,behavior:'instant'});
+    if(syncView&&!saved&&(view==='canvas'||section==='daily'))locateSource();
   });
 }
 function restoreView(){
@@ -903,7 +1018,12 @@ function locateSource(){
   if(sourceView!==activeView)return;
   const version=params.get('version'),target=params.get(sourceView==='canvas'?'node':'anchor');
   function stale(){
-    const note=el('p','report-update-note','看板数据已更新或来源不存在，请返回对话重新查询。');
+    const note=el('p','report-update-note','看板数据已更新或来源已失效，请返回对话重新查询。');
+    if(sourceView==='report'){
+      const link=el('a','','查看当前报告');
+      link.href='/dashboard?view=report';
+      note.append(link);
+    }
     note.setAttribute('role','status');
     document.querySelector('.app-header').append(note);
   }
@@ -934,6 +1054,12 @@ function locateSource(){
   }
 }
 if(syncView){
+  for(const button of sections.children)button.addEventListener('click',()=>{
+    if(button.getAttribute('aria-pressed')==='true')return;
+    const next=button.dataset.section;
+    history.pushState(history.state,'','?view=report'+(next===sections.dataset.default?'':'&section='+next));
+    restoreView();
+  });
   window.addEventListener('popstate',restoreView);
   restoreView();
 }else switchView('canvas');

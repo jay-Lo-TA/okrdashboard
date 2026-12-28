@@ -3,12 +3,19 @@ import { manualRunSchema, type ManualRun } from "../../lib/types";
 import { reportPeriod } from "../../lib/schedule-time";
 import { ModelOptions, SelectField, StatusChecks } from "./fields";
 import { Icon } from "./icons";
+import {
+  ReportDetails,
+  ReportPeriod,
+  type ReportRow,
+  type AdminSnapshot,
+} from "./report-details";
+import { reviewLabels } from "../../public/report-format.js";
+import { requestId } from "../../public/session.js";
 import { TaskAssistant, type InboxFilter } from "./task-assistant";
 import type { TaskSuggestion } from "../../lib/workbench-assistant";
 
 type Mode = ManualRun["mode"];
 type Version = { id: string; name: string; version: number; model?: string };
-type Snapshot = { id: string; created_at: string; statuses?: string[] };
 export type Job = {
   id: string;
   kind: string;
@@ -22,18 +29,13 @@ export type Job = {
     start?: string;
     end?: string;
     scheduledAt?: string;
+    purpose?: string;
+    weekVersionId?: string;
+    weekUpdate?: boolean;
+    weekKind?: string;
   };
-  output?: { reportId?: string; snapshotId?: string };
+  output?: { reportId?: string; snapshotId?: string; weekStatus?: string };
   saved_batches?: number;
-};
-type ReportRow = {
-  id: string;
-  published: boolean;
-  was_published?: boolean;
-  run?: { start: string; end: string };
-  created_at: string;
-  model?: string;
-  stats?: { filled: number; total: number };
 };
 type Props = {
   active: boolean;
@@ -42,15 +44,16 @@ type Props = {
   source?: Version;
   instruction?: { id: string; version: number };
   models: Version[];
-  snapshots: Snapshot[];
+  snapshots: AdminSnapshot[];
   reports: ReportRow[];
   jobs: Job[];
+  weeklyActive: boolean;
   sourceStatuses: string[];
   sourceVersions: (Version & { statuses?: string[] })[];
   busy: boolean;
   enqueue: (run: ManualRun) => Promise<void>;
   retry: (id: string) => void;
-  navigate: (tab: string) => void;
+  navigate: (tab: string, retryJobId?: string) => void;
 };
 const commands = [
   {
@@ -96,7 +99,7 @@ const snapshotDate = new Intl.DateTimeFormat("en-CA", {
   month: "2-digit",
   day: "2-digit",
 });
-function matchSnapshot(snapshots: Snapshot[], reference?: string) {
+function matchSnapshot(snapshots: AdminSnapshot[], reference?: string) {
   if (!reference) return snapshots[0]?.id || "";
   const value = normalized(reference);
   const matches = snapshots.filter(
@@ -107,14 +110,6 @@ function matchSnapshot(snapshots: Snapshot[], reference?: string) {
   );
   return matches.length === 1 ? matches[0].id : "";
 }
-function requestId() {
-  // getRandomValues also works when the dashboard is accessed over a local HTTP address.
-  const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20)}`;
-}
-
 export function Workbench({
   userId,
   active,
@@ -125,6 +120,7 @@ export function Workbench({
   snapshots,
   reports,
   jobs,
+  weeklyActive,
   sourceStatuses,
   sourceVersions,
   busy,
@@ -215,7 +211,10 @@ export function Workbench({
       return;
     }
     const draftPlan = suggestion?.action === "sync" ? undefined : suggestion;
-    const snapshotId = matchSnapshot(snapshots, draftPlan?.snapshot);
+    const progressWeek = draftPlan?.period.progressWeek;
+    const snapshotId = progressWeek
+      ? draftPlan.snapshot!
+      : matchSnapshot(snapshots, draftPlan?.snapshot);
     const modelId = matchVersion(
       models,
       draftPlan?.model || modelIdForAssistant,
@@ -226,7 +225,8 @@ export function Workbench({
     const available = statusOptions(mode, selection);
     const requested = draftPlan?.statuses;
     let statuses = defaultStatuses(mode, selection);
-    if (requested === "all") statuses = available;
+    if (progressWeek && Array.isArray(requested)) statuses = requested;
+    else if (requested === "all") statuses = available;
     else if (
       requested &&
       requested.every((status) => available.includes(status))
@@ -289,15 +289,21 @@ export function Workbench({
     ...(!instruction ? ["系统指令"] : []),
   ];
   const draft = form?.mode !== "sync" ? form : null;
+  const progress =
+    draft?.mode === "report" && draft.progressWeek ? draft : null;
   const selected =
     draft?.mode === "report" ? draft.snapshotId : draft?.configId;
   const formStatuses = draft
     ? [...new Set([...statusOptions(draft.mode, selected), ...draft.statuses])]
     : [];
   const pendingReports = reports.filter(
-    (report) => !report.published && !report.was_published,
+    (report) => report.review_status === "pending",
   );
-  const reportIndex = new Map(reports.map((report) => [report.id, report]));
+  const reportIndex = new Map(
+    reports
+      .filter((r) => r.id === r.latest_report_id)
+      .map((report) => [report.original_report_id, report]),
+  );
   const activeJobs = jobs.filter(running);
   const failedJobs = jobs.filter(stopped);
   const queue =
@@ -331,7 +337,7 @@ export function Workbench({
             models={models}
             modelId={modelIdForAssistant}
             setConnection={setConnection}
-            hasSnapshot={!!latest}
+            snapshots={snapshots}
             active={active && !form}
             showInbox={(next) => showInbox(next, true)}
             apply={(plan, button, original) =>
@@ -450,7 +456,7 @@ export function Workbench({
                     ))}
                   </SelectField>
                 )}
-                {draft?.mode === "report" && (
+                {draft?.mode === "report" && !progress && (
                   <SelectField
                     label="输入快照"
                     value={draft.snapshotId}
@@ -482,32 +488,48 @@ export function Workbench({
                     >
                       <ModelOptions models={models} />
                     </SelectField>
-                    <label className="field">
-                      开始日期（上海时区）
-                      <input
-                        type="date"
-                        value={draft.start}
-                        required
-                        onChange={(e) =>
-                          setForm({ ...draft, start: e.target.value })
-                        }
-                      />
-                    </label>
-                    <label className="field">
-                      结束日期（含）
-                      <input
-                        type="date"
-                        value={draft.end}
-                        required
-                        onChange={(e) =>
-                          setForm({ ...draft, end: e.target.value })
-                        }
-                      />
-                    </label>
+                    {progress ? (
+                      <div className="field">
+                        <strong>
+                          进度查询 · 快照 {progress.snapshotId.slice(0, 8)}
+                        </strong>
+                        <span>
+                          <ReportPeriod run={progress} />
+                        </span>
+                        <span>
+                          按日志日期 · KR 状态 {progress.statuses.join("、")}
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        <label className="field">
+                          开始日期（上海时区）
+                          <input
+                            type="date"
+                            value={draft.start}
+                            required
+                            onChange={(e) =>
+                              setForm({ ...draft, start: e.target.value })
+                            }
+                          />
+                        </label>
+                        <label className="field">
+                          结束日期（含）
+                          <input
+                            type="date"
+                            value={draft.end}
+                            required
+                            onChange={(e) =>
+                              setForm({ ...draft, end: e.target.value })
+                            }
+                          />
+                        </label>
+                      </>
+                    )}
                   </>
                 )}
               </div>
-              {draft && (
+              {draft && !progress && (
                 <div className="agent-suggestions">
                   <span>快速调整周期</span>
                   {(["previousWeek", "currentWeek", "last7days"] as const).map(
@@ -528,7 +550,7 @@ export function Workbench({
                   )}
                 </div>
               )}
-              {draft && (
+              {draft && !progress && (
                 <fieldset className="workbench-status">
                   <legend>KR 主表状态</legend>
                   <StatusChecks
@@ -610,22 +632,19 @@ export function Workbench({
             {pendingReports.slice(0, limit).map((report) => (
               <li key={report.id} className="workbench-job">
                 <Icon name="报告管理" />
-                <div>
-                  <strong>
-                    {report.run
-                      ? report.run.start + " 至 " + report.run.end
-                      : "进度报告"}
-                  </strong>
-                  <p>
-                    {dateTime(report.created_at)} · {report.model}
-                  </p>
-                </div>
-                <div>
-                  {report.stats && (
-                    <span>
-                      已填 {report.stats.filled} / {report.stats.total} 条 KR
-                    </span>
-                  )}
+                <ReportDetails report={report} />
+                <div className="workbench-job-stage">
+                  <span className="badge pending">待复核</span>
+                  {published &&
+                    published.original_report_id ===
+                      report.original_report_id && (
+                      <p>
+                        线上仍显示
+                        {published.revision_number
+                          ? `修订 ${published.revision_number}`
+                          : "原版"}
+                      </p>
+                    )}
                 </div>
                 <a href={`/preview/${report.id}`}>
                   打开报告预览 <Icon name="arrow" size={15} />
@@ -639,19 +658,29 @@ export function Workbench({
               const reportId = job.output?.reportId;
               const report = reportId ? reportIndex.get(reportId) : undefined;
               const timeout = stopped(job) && job.error?.includes("超时");
-              const title =
-                job.kind === "sync"
-                  ? "同步飞书"
-                  : job.input?.syncBefore
-                    ? "同步飞书并生成草稿"
-                    : "生成报告草稿";
-              const state = timeout
-                ? "已暂停"
-                : report?.published
-                  ? "已发布"
-                  : report && !report.was_published
-                    ? "待审阅"
-                    : jobStates[job.status] || job.status;
+              const friday = job.input?.purpose === "friday";
+              const weekly = !!job.input?.weekVersionId;
+              const title = job.input?.weekUpdate
+                ? "更新周日志"
+                : weekly
+                  ? job.input?.weekKind === "correction"
+                    ? "生成漏采更正稿"
+                    : "生成周报草稿"
+                  : friday
+                    ? "周采集"
+                    : job.kind === "sync"
+                      ? "同步飞书"
+                      : job.input?.syncBefore
+                        ? "同步飞书并生成草稿"
+                        : "生成报告草稿";
+              const state =
+                job.output?.weekStatus === "gap"
+                  ? "证据缺口"
+                  : timeout
+                    ? "已暂停"
+                    : report
+                      ? reviewLabels[report.review_status]
+                      : jobStates[job.status] || job.status;
               return (
                 <li
                   key={job.id}
@@ -668,11 +697,27 @@ export function Workbench({
                     <strong>{title}</strong>
                     <p>
                       {dateTime(job.created_at)} ·{" "}
-                      {job.input?.scheduledAt ? "定时" : "手动"}
-                      {job.input?.start && (
+                      {weeklyActive && (weekly || job.input?.purpose)
+                        ? weekly
+                          ? "周日志"
+                          : friday
+                            ? "周采集"
+                            : "每日同步"
+                        : job.input?.scheduledAt &&
+                            job.input.weekKind !== "correction"
+                          ? "定时"
+                          : "手动"}
+                      {job.input?.start && job.input.end && (
                         <span className="job-period">
                           {" "}
-                          · {job.input.start} 至 {job.input.end}
+                          ·{" "}
+                          <ReportPeriod
+                            run={{
+                              ...job.input,
+                              start: job.input.start,
+                              end: job.input.end,
+                            }}
+                          />
                         </span>
                       )}
                     </p>
@@ -692,9 +737,17 @@ export function Workbench({
                     )}
                   </div>
                   {reportId ? (
-                    <a href={`/preview/${reportId}`}>
+                    <a href={`/preview/${report?.id || reportId}`}>
                       打开报告预览 <Icon name="arrow" size={15} />
                     </a>
+                  ) : weeklyActive && weekly && stopped(job) ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => navigate("同步记录", job.id)}
+                    >
+                      查看执行记录
+                    </button>
                   ) : job.kind === "report" && stopped(job) ? (
                     <button
                       type="button"
@@ -712,9 +765,17 @@ export function Workbench({
                     <button
                       type="button"
                       className="secondary"
-                      onClick={() => navigate("数据源")}
+                      onClick={() =>
+                        job.input?.purpose
+                          ? navigate("同步记录", job.id)
+                          : navigate("数据源")
+                      }
                     >
-                      检查数据源
+                      {friday
+                        ? "查看采集记录"
+                        : job.input?.purpose === "daily"
+                          ? "查看同步记录"
+                          : "检查数据源"}
                     </button>
                   ) : null}
                 </li>
@@ -737,7 +798,7 @@ export function Workbench({
           <Icon name="报告管理" size={16} />
           当前公开报告
           <a href={`/preview/${published.id}`}>
-            {published.run.start} 至 {published.run.end}
+            <ReportPeriod run={published.run} />
             <Icon name="external" size={14} />
           </a>
         </div>

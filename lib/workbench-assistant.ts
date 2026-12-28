@@ -1,11 +1,14 @@
 import { z } from "zod";
+import type { PoolClient } from "pg";
 import { HttpError } from "./auth";
-import { query } from "./db";
+import { query, transaction } from "./db";
 import { chat } from "./model-client";
 import { reportPeriod } from "./schedule-time";
 import { displayLabel } from "../public/report-view.js";
-import { statistics } from "./reports";
-import type { Graph, ProgressLog } from "./types";
+import { readReportEvidence } from "./report-evidence";
+import { progressWeekSchema, type Run } from "./types";
+import { readWeekCalendar, type WeekPeriod } from "./week-calendar";
+import type { reviewLabels } from "../public/report-format.js";
 
 const dateRange = z
   .object({ start: z.iso.date(), end: z.iso.date() })
@@ -20,12 +23,22 @@ const statusFilter = z.union([
   z.literal("all"),
   z.array(z.string().trim().max(60)).min(1).max(20),
 ]);
-export const coverageRequest = z
+const dateRequest = z
   .object({
+    snapshotId: z.uuid().optional(),
     period: period.optional(),
     statuses: statusFilter.optional(),
   })
   .strict();
+const archiveFields = {
+  weekVersionId: z.uuid().optional(),
+  cutoffDate: z.iso.date().optional(),
+};
+export const coverageRequest = z.union([
+  dateRequest,
+  z.strictObject({ progressWeek: progressWeekSchema }),
+  z.strictObject({ weekVersionId: z.uuid() }),
+]);
 const inboxRequest = z
   .object({
     action: z.literal("inbox"),
@@ -33,7 +46,7 @@ const inboxRequest = z
   })
   .strict();
 const interpretation = z.discriminatedUnion("action", [
-  coverageRequest.extend({ action: z.literal("coverage") }),
+  dateRequest.extend({ action: z.literal("coverage"), ...archiveFields }),
   inboxRequest,
   z
     .object({ action: z.literal("sync"), source: reference.optional() })
@@ -53,6 +66,7 @@ const interpretation = z.discriminatedUnion("action", [
       action: z.literal("preview"),
       scope: z.enum(["draft", "published", "any"]),
       period: period.optional(),
+      ...archiveFields,
       reportId: z.uuid().optional(),
       latest: z.boolean().optional(),
     })
@@ -71,7 +85,7 @@ export type TaskSuggestion =
   | (Omit<
       Extract<Interpretation, { action: "report" | "sync-report" }>,
       "period"
-    > & { period: Range });
+    > & { period: Range & Pick<Run, "progressWeek"> });
 export type ReportCandidate = {
   id: string;
   start: string;
@@ -80,6 +94,8 @@ export type ReportCandidate = {
   created_at: string;
   published: boolean;
   was_published: boolean;
+  weekVersionId?: string;
+  review_status?: keyof typeof reviewLabels;
 };
 export type AssistantResult =
   | { kind: "coverage"; data: Awaited<ReturnType<typeof getCoverage>> }
@@ -94,53 +110,130 @@ export const instructionRequest = z.object({
   previous: z.string().trim().min(1).max(600).optional(),
 });
 
-export async function getCoverage(input: z.infer<typeof coverageRequest>) {
-  const [snapshot] = await query<{
-    id: string;
-    graph: Graph;
-    logs: ProgressLog[];
-    extracted: string;
-  }>(
-    `SELECT s.id, s.data->'graph' AS graph, s.data->'logs' AS logs,
-       coalesce(s.data->>'extractedAt',s.created_at::text) AS extracted
-     FROM app_state a JOIN snapshots s ON a.snapshot_id=s.id WHERE a.id=1`,
-  );
-  if (!snapshot) throw new HttpError(409, "还没有快照，请先同步飞书。");
-  const dates =
-    typeof input.period === "object"
-      ? input.period
-      : reportPeriod(input.period ?? "currentWeek", new Date());
-  const available = new Set(
-    Object.values(snapshot.graph.nodes)
-      .filter((node) => node.type === "k")
-      .map((node) => node.status),
-  );
-  const statuses =
-    input.statuses === "all"
-      ? [...available]
-      : [...new Set(input.statuses ?? ["进行中"])];
-  if (input.statuses && statuses.some((status) => !available.has(status)))
-    throw new HttpError(400, "快照中找不到指定状态，请核对 KR 状态后再查。");
-  const { stats, missing } = statistics(snapshot, { ...dates, statuses });
-  const labels = new Map(
-    Object.values(snapshot.graph.nodes).map((node) => [node.id, node.title]),
-  );
+export const adminReports = `SELECT r.id,r.snapshot_id,w.id AS week_version_id,r.created_at,
+  coalesce(w.stats,p.stats) AS stats,
+  CASE WHEN w.id IS NULL THEN p.run ELSE p.run || jsonb_build_object('weekVersionId',w.id,'weekKind',w.kind) END AS run,
+  coalesce(p.metadata->>'instructionVersion',p.metadata->>'workflowVersion') AS instruction_version,
+  p.metadata->>'model' AS model,p.metadata->>'editedAt' AS edited_at,p.metadata->>'sourceReportId' AS source_report_id,
+  w.read_started_at,w.observed_at,
+  v.published,v.was_published,v.review_status,v.original_report_id,v.latest_report_id,v.revision_number
+  FROM reports r JOIN report_pages p ON p.report_id=r.id JOIN report_review_state v ON v.id=r.id
+  LEFT JOIN report_reconciliations a ON a.report_id=r.id AND a.classification='friday'
+  LEFT JOIN okr_week_versions w ON w.id=coalesce(r.week_version_id,a.week_version_id)`;
+
+export async function progressWeeks(c: PoolClient) {
+  const [active] = (
+    await c.query(
+      `SELECT snapshot_id, source_key FROM app_state JOIN okr_snapshots USING(snapshot_id)
+     WHERE id=1 AND source_key LIKE 'feishu:%'`,
+    )
+  ).rows;
+  if (!active) throw new HttpError(409, "当前看板缺少可用的飞书快照");
+  const calendar = await readWeekCalendar(c, active.source_key);
+  const now = Date.now();
+  const current = calendar.at(now);
+  if (!current)
+    throw new HttpError(409, "当前看板来源尚无有效统计周，请核对统计周设置");
+  const bounds = ({ start, end }: WeekPeriod) => ({ start, end });
+  const previous = calendar.previous(current);
   return {
-    snapshotId: snapshot.id,
-    extracted: snapshot.extracted,
-    ...dates,
-    statuses,
-    stats,
-    missing: missing.map(({ owner, title }) => ({
-      owner: displayLabel(owner, labels),
-      title: displayLabel(title, labels),
-    })),
+    now,
+    snapshotId: active.snapshot_id as string,
+    currentWeek: bounds(current),
+    previousWeek: previous && bounds(previous),
   };
+}
+
+export async function getCoverage(input: z.infer<typeof coverageRequest>) {
+  return transaction(async (c) => {
+    let nextBoundary: number | undefined;
+    async function dates(
+      request: Exclude<typeof input, { weekVersionId: string }>,
+    ) {
+      if ("progressWeek" in request) {
+        const weeks = await progressWeeks(c);
+        nextBoundary = Date.parse(weeks.currentWeek.end);
+        const bounds = weeks[request.progressWeek];
+        if (!bounds) throw new HttpError(409, "当前看板来源没有上一统计周");
+        return {
+          snapshotId: weeks.snapshotId,
+          ...bounds,
+          progressWeek: request.progressWeek,
+        };
+      }
+      const snapshotId =
+        request.snapshotId ??
+        (await c.query("SELECT snapshot_id FROM app_state WHERE id=1")).rows[0]
+          ?.snapshot_id;
+      if (!snapshotId) throw new HttpError(409, "还没有快照，请先同步飞书。");
+      const range =
+        typeof request.period === "object"
+          ? request.period
+          : reportPeriod(request.period ?? "currentWeek", new Date());
+      return { snapshotId, ...range, statuses: request.statuses };
+    }
+    const { period, snapshot, selection, statusesInGraph, legacy, purpose } =
+      await readReportEvidence(
+        c,
+        "weekVersionId" in input ? input : await dates(input),
+      );
+    if (
+      "statuses" in input &&
+      input.statuses &&
+      period.statuses.some((status) => !statusesInGraph.includes(status))
+    )
+      throw new HttpError(400, "快照中找不到指定状态，请核对 KR 状态后再查。");
+    const labels = new Map(
+      Object.values(snapshot.graph.nodes).map((n) => [n.id, n.title]),
+    );
+    const reports = period.weekVersionId
+      ? (
+          await c.query<{
+            id: string;
+            review_status: keyof typeof reviewLabels;
+          }>(
+            `SELECT id,review_status FROM (${adminReports}) versions WHERE week_version_id=$1 ORDER BY created_at DESC`,
+            [period.weekVersionId],
+          )
+        ).rows
+      : [];
+    return {
+      ...period,
+      ...(nextBoundary && {
+        refreshInMs: Math.max(0, nextBoundary - Date.now()),
+      }),
+      extracted: snapshot.extractedAt,
+      legacy,
+      purpose,
+      reports,
+      stats: selection.stats,
+      missing: selection.missing.map(({ owner, title }) => ({
+        owner: displayLabel(owner, labels),
+        title: displayLabel(title, labels),
+      })),
+    };
+  });
+}
+
+async function resolveWeek(cutoffDate: string) {
+  const rows = await query(
+    `SELECT id FROM okr_week_versions
+    WHERE period_end=($1::date+time '07:00') AT TIME ZONE 'Asia/Shanghai' LIMIT 2`,
+    [cutoffDate],
+  );
+  if (!rows.length)
+    throw new HttpError(404, "该截止日没有周五留档，请核对日期。");
+  if (rows.length > 1)
+    throw new HttpError(
+      409,
+      "该截止日有多个留档版本，请在下方选择确切周版本。",
+    );
+  return rows[0].id as string;
 }
 
 const prompt = `你为 OKR 管理后台识别一条用户操作指令。只返回 JSON 对象，不要解释、不调用工具、不返回 URL、命令、凭据或任何 schema 之外的字段。
 可返回的 action 与字段：
-- "coverage"：查看填报情况、填写率、未填写 KR 或谁还没填。可带 period、statuses，默认进行中，仅查现有快照。
+- "coverage"：查看填报情况、填写率、未填写 KR 或谁还没填。可带 period、statuses，默认进行中，仅查现有快照。指定快照时 snapshotId 只复制原文中的完整 UUID。若明确查周五留档，coverage 或 preview 只带原文的 weekVersionId（UUID）或截止周五的 cutoffDate（YYYY-MM-DD），不带 period、statuses、snapshotId。周五留档使用周五七点的精确时段。
 - "inbox"：查询任务进度、失败原因、待审阅草稿列表。filter 必填，可选 active（运行中）、failed（失败、暂停或请求继续）、review（待审阅）、all（全部任务）。继续生成由用户选择对应的任务按钮。
 若有 previous，它是同一轮等待澄清的原始指令，instruction 是补充信息。按新信息修正原意，明确换任务时以新指令为准。
 - "sync"：仅同步飞书，可带 source。
@@ -196,10 +289,58 @@ export async function prepareInstruction(
   }
   if (parsed.action === "clarify")
     return { kind: "clarify", field: parsed.field };
+  // A model can omit the requested version or misclassify a publication.
+  // Never turn either into a new task or a current-snapshot estimate.
+  const original = [previous, text]
+    .filter(Boolean)
+    .join(" ")
+    .normalize("NFKC")
+    .toLowerCase();
+  const compact = original.replace(/\s+/g, "");
+  const archiveRequested =
+    /周版本|留档|(?:周|星期)五(?:早上|上午|早晨|早)?(?:0?7:00|[七7][点时])|周五(?:到|至)周五/.test(
+      compact,
+    );
+  const published = /已(?:经)?发布|发布版/.test(compact);
+  const publish = compact
+    .replace(/(?:已(?:经)?|未|待)发布|发布版|发布记录/g, "")
+    .includes("发布");
+  if ((publish || published) && parsed.action !== "preview")
+    return { kind: "clarify", field: "report" };
+  let weekVersionId: string | undefined;
+  if (parsed.action === "coverage" || parsed.action === "preview") {
+    const { cutoffDate, weekVersionId: id } = parsed;
+    if (id || cutoffDate) {
+      if (
+        !archiveRequested ||
+        (id && !original.includes(id.toLowerCase())) ||
+        (cutoffDate && !original.includes(cutoffDate)) ||
+        (id && cutoffDate) ||
+        parsed.period ||
+        (parsed.action === "coverage" && (parsed.snapshotId || parsed.statuses))
+      )
+        return { kind: "clarify", field: "period" };
+      weekVersionId = id ?? (await resolveWeek(cutoffDate!));
+    }
+  }
+  if (archiveRequested && !weekVersionId)
+    return { kind: "clarify", field: "period" };
   if (parsed.action === "inbox")
     return { kind: "inbox", filter: parsed.filter };
-  if (parsed.action === "coverage")
-    return { kind: "coverage", data: await getCoverage(parsed) };
+  if (parsed.action === "coverage") {
+    if (
+      (parsed.snapshotId &&
+        !original.includes(parsed.snapshotId.toLowerCase())) ||
+      (!parsed.snapshotId &&
+        compact.includes("快照") &&
+        /[a-f0-9-]{8,}/.test(original))
+    )
+      return { kind: "clarify", field: "period" };
+    return {
+      kind: "coverage",
+      data: await getCoverage(weekVersionId ? { weekVersionId } : parsed),
+    };
+  }
   if (parsed.action === "sync") return { kind: "task", plan: parsed };
   const dates =
     typeof parsed.period === "string"
@@ -224,24 +365,22 @@ export async function prepareInstruction(
     parsed.latest &&
     /最新|最近(?:生成|一份)|\blatest\b|most recent/i.test(text);
   const candidates = await query<ReportCandidate>(
-    `SELECT id, created_at, start, "end", model, published, was_published
-     FROM (
-       SELECT r.id, r.created_at, r.data->'run'->>'start' AS start, r.data->'run'->>'end' AS "end",
-              r.data->>'model' AS model, coalesce(s.report_id=r.id,false) AS published,
-              (r.data ? 'editedAt' OR EXISTS(SELECT 1 FROM publications p WHERE p.report_id=r.id)) AS was_published
-       FROM reports r CROSS JOIN app_state s WHERE s.id=1
-     ) versions
-     WHERE ($1::uuid IS NOT NULL AND id=$1) OR (
-       $1::uuid IS NULL AND ($2::text IS NULL OR (start=$2 AND "end"=$3))
-       AND ($4::text='any' OR ($4='draft' AND NOT published AND NOT was_published)
+    `SELECT id,created_at,run->>'start' AS start,run->>'end' AS "end",model,published,was_published,
+       review_status,week_version_id AS "weekVersionId"
+     FROM (${adminReports}) versions
+     WHERE ($6::uuid IS NULL OR week_version_id=$6)
+       AND ($1::uuid IS NULL OR id=$1)
+       AND ($2::text IS NULL OR (run->>'start'=$2 AND run->>'end'=$3 AND week_version_id IS NULL))
+       AND ($4::text='any' OR ($4='draft' AND review_status='pending')
          OR ($4='published' AND (published OR was_published)))
-     ) ORDER BY created_at DESC, id DESC LIMIT $5`,
+     ORDER BY created_at DESC, id DESC LIMIT $5`,
     [
       parsed.reportId ?? null,
       dates?.start ?? null,
       dates?.end ?? null,
-      parsed.scope,
+      publish ? "draft" : published ? "published" : parsed.scope,
       newest ? 1 : 20,
+      weekVersionId ?? null,
     ],
   );
   return { kind: "preview", candidates };

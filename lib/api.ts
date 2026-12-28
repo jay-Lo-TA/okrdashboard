@@ -11,9 +11,11 @@ import {
   getConversation,
   listConversations,
   renameSchema,
+  riskMemoryCopy,
 } from "./conversations";
 import {
   admin,
+  cookie,
   getSession,
   requireAccount,
   loginRedirect,
@@ -34,24 +36,50 @@ import {
   reportScheduleSchema,
 } from "./types";
 import { Feishu, FeishuPermissionError } from "./feishu";
+import { readSnapshotGraph } from "./okr-graph";
 import { chat } from "./reports";
 import { sameModelConnection } from "./model-providers";
+import {
+  requestFridayReport,
+  retryReport,
+  saveFridayReportSettings,
+} from "./friday-reports";
 import { defaultReportSchedule, nextRun } from "./schedule-time";
+import {
+  readSyncSchedule,
+  retryScheduledSync,
+  saveSyncSchedule,
+} from "./sync-schedule";
 import { instructionInput, prepareVersion } from "./instruction-config";
 import { handleTrial } from "./trial-api";
+import { reviewReport, updateReport } from "./report-review";
+import { readReportPage } from "./report-page";
 import {
-  focusEditSchema,
-  editFocus,
-  editableFocus,
-  focusChanges,
-} from "./meeting-focus";
+  queryPeriodDetails,
+  querySourceReports,
+  queryTeamWeeks,
+  queryWeekList,
+  queryWeekRange,
+  queryWeekSource,
+} from "./week-query";
+import { previewWeekRule, readWeekRules, saveWeekRule } from "./week-rules";
+import { readWeekCalendar } from "./week-calendar";
+import { readWeekPublications, setWeekCurrent } from "./week-publications";
+import { manageWeekTask, readWeekTasks } from "./week-tasks";
+import { requestWeekUpdate } from "./week-updates";
+import {
+  listWeekSupplements,
+  reviewWeekSupplement,
+} from "./week-supplement-review";
 import {
   initialInstruction,
   instructionFromConfig,
 } from "./system-instruction";
 import {
+  adminReports,
   coverageRequest,
   getCoverage,
+  progressWeeks,
   instructionRequest,
   prepareInstruction,
 } from "./workbench-assistant";
@@ -60,6 +88,22 @@ const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
     status,
     headers: { "Cache-Control": "no-store", ...headers },
   });
+function searchInput(req: Request) {
+  const params = new URL(req.url).searchParams;
+  const input = Object.fromEntries(params);
+  if (params.size !== Object.keys(input).length)
+    throw new HttpError(400, "查询参数不能重复");
+  return input;
+}
+const pageNumber = z
+  .string()
+  .regex(/^(0|[1-9]\d*)$/)
+  .transform(Number)
+  .pipe(z.int().max(2147483647));
+const reportPageInput = z.strictObject({
+  offset: pageNumber.default(0),
+  limit: pageNumber.pipe(z.int().min(1).max(100)).default(100),
+});
 const memoryInput = z.strictObject({
   content: z
     .string()
@@ -68,6 +112,16 @@ const memoryInput = z.strictObject({
     .max(500)
     .refine((s) => !s.includes("\0")),
 });
+async function memoryContent(req: Request, accountId: string) {
+  const { content } = memoryInput.parse(await req.json().catch(() => null));
+  // Older clients submit plain text, including excerpts from the chat.
+  const [copy] = await query(
+    `SELECT 1 FROM (VALUES ($2::text)) m(content) WHERE ${riskMemoryCopy}`,
+    [accountId, content],
+  );
+  if (copy) throw new HttpError(403, "风险对话内容不能保存为记忆");
+  return content;
+}
 function exposed(r: any) {
   if (!r) return null;
   const { encryptedSecret, encryptedKey, ...data } = r.data;
@@ -129,6 +183,7 @@ async function requireSnapshot(id: string) {
     throw new HttpError(400, "快照不存在");
 }
 async function enqueueManualRun(raw: unknown, adminId: string) {
+  z.object({ weekVersionId: z.never().optional() }).parse(raw);
   const { requestId, mode, ...params } = manualRunSchema.parse(raw);
   const fingerprint = digest(JSON.stringify({ mode, params }));
   const confirmed = { adminId, fingerprint };
@@ -149,7 +204,24 @@ async function enqueueManualRun(raw: unknown, adminId: string) {
     await configuration(params.modelId, "model");
     await configuration(params.workflowId, "workflow");
   }
-  if ("snapshotId" in params) await requireSnapshot(params.snapshotId);
+  if ("progressWeek" in params && params.progressWeek) {
+    // Confirmation may happen after a cutoff or a change of the active snapshot.
+    await transaction(async (c) => {
+      const [row] = (
+        await c.query(
+          "SELECT source_key FROM okr_snapshots WHERE snapshot_id=$1",
+          [params.snapshotId],
+        )
+      ).rows;
+      const period =
+        row &&
+        (await readWeekCalendar(c, row.source_key)).at(
+          Date.parse(params.start),
+        );
+      if (!period || period.start !== params.start || period.end !== params.end)
+        throw new HttpError(409, "快照与统计周范围不匹配，请重新查询进度");
+    });
+  } else if ("snapshotId" in params) await requireSnapshot(params.snapshotId);
   const [job] = await query(
     "INSERT INTO jobs(id,kind,status,input) VALUES($1,$2,'queued',$3) ON CONFLICT DO NOTHING RETURNING *",
     [
@@ -167,26 +239,36 @@ async function enqueueManualRun(raw: unknown, adminId: string) {
     throw new HttpError(409, "已有单独同步任务，请在任务工作台查看进度");
   return accepted;
 }
-export async function dashboard() {
-  const [[active], [sync]] = await Promise.all([
-    query(`SELECT s.id AS snapshot_id, s.data->'graph' AS graph,
-                  r.id AS report_id, r.data AS report
-           FROM app_state a
-           LEFT JOIN snapshots s ON s.id=a.snapshot_id
-           LEFT JOIN reports r ON r.id=a.report_id WHERE a.id=1`),
-    query<{ status: string; error?: string }>(
-      `SELECT CASE WHEN kind='report' AND input ? 'snapshotId' THEN 'succeeded' ELSE status END AS status,
+function teamReport(id: string | null, role: "admin" | "member") {
+  return transaction(async (c) => {
+    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const report = await readReportPage(c, id, role);
+    if (!report?.page.weekVersionId) return report;
+    const source = (await querySourceReports(c, [report.id])).get(report.id);
+    return source?.week?.weekVersionId === report.page.weekVersionId
+      ? report
+      : null;
+  });
+}
+export async function dashboard(role: "admin" | "member") {
+  const isAdmin = role === "admin";
+  const [[active], report, [sync]] = await Promise.all([
+    query("SELECT snapshot_id FROM app_state WHERE id=1"),
+    teamReport(null, role),
+    isAdmin
+      ? query<{ status: string; error?: string }>(
+          `SELECT CASE WHEN kind='report' AND input ? 'snapshotId' THEN 'succeeded' ELSE status END AS status,
               CASE WHEN kind='report' AND input ? 'snapshotId' THEN NULL ELSE error END AS error,finished_at
        FROM jobs WHERE kind='sync' OR input @> '{"syncBefore":true}' ORDER BY created_at DESC LIMIT 1`,
-    ),
+        )
+      : [],
   ]);
+  const graph = active?.snapshot_id
+    ? await transaction((c) => readSnapshotGraph(c, active.snapshot_id, role))
+    : null;
   return {
-    snapshot: active?.snapshot_id
-      ? { id: active.snapshot_id, graph: active.graph }
-      : null,
-    report: active?.report_id
-      ? { id: active.report_id, data: active.report }
-      : null,
+    snapshot: graph ? { id: active.snapshot_id, graph } : null,
+    report,
     sync,
   };
 }
@@ -199,15 +281,39 @@ export async function handle(req: Request, parts: string[]) {
       return json({ ok: true });
     }
     if (path === "dashboard" && method === "GET") {
-      await requireAccount(req);
-      return json(await dashboard());
+      const account = await requireAccount(req);
+      return json(await dashboard(account.role));
     }
-    if (path === "reports/current" && method === "GET") {
+    if (
+      /^weeks(?:\/(?:details|list|range|source))?$/.test(path) &&
+      method === "GET"
+    ) {
       await requireAccount(req);
-      const [report] = await query(
-        "SELECT r.id,r.data FROM app_state s JOIN reports r ON r.id=s.report_id WHERE s.id=1",
-      );
-      return json({ report: report || null });
+      const input = searchInput(req);
+      const page = await transaction(async (c) => {
+        await c.query(
+          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        );
+        if (path === "weeks/list") {
+          z.strictObject({}).parse(input);
+          return queryWeekList(c);
+        }
+        if (path === "weeks/range") return queryWeekRange(c, input);
+        if (path === "weeks/source") return queryWeekSource(c, input);
+        if (path === "weeks/details") return queryPeriodDetails(c, input);
+        return queryTeamWeeks(c, input);
+      });
+      if (!page) throw new HttpError(404, "该期暂无可用的已发布数据");
+      return json(page);
+    }
+    if (parts[0] === "reports" && parts.length === 2 && method === "GET") {
+      const account = await requireAccount(req);
+      const version =
+        path === "reports/current" ? null : z.uuid().parse(parts[1]);
+      const report = await teamReport(version, account.role);
+      if (version && !report)
+        throw new HttpError(404, "该期暂无可用的已发布数据");
+      return json({ report });
     }
     if (path === "session" || path === "admin/session") {
       const role = path === "admin/session" ? "admin" : undefined;
@@ -280,9 +386,7 @@ export async function handle(req: Request, parts: string[]) {
         return json({ enabled });
       }
       if (parts.length === 1 && method === "POST") {
-        const { content } = memoryInput.parse(
-          await req.json().catch(() => null),
-        );
+        const content = await memoryContent(req, user.id);
         const [memory] = await query(
           `INSERT INTO memories(id,account_id,content)
            SELECT $2,id,$3 FROM admins WHERE id=$1 AND memory_enabled FOR UPDATE
@@ -303,11 +407,7 @@ export async function handle(req: Request, parts: string[]) {
             : await query(
                 `UPDATE memories SET content=$3,updated_at=clock_timestamp()
                  WHERE account_id=$1 AND id=$2 RETURNING id,content`,
-                [
-                  user.id,
-                  id,
-                  memoryInput.parse(await req.json().catch(() => null)).content,
-                ],
+                [user.id, id, await memoryContent(req, user.id)],
               );
         if (!memory) throw new HttpError(404, "记忆不存在");
         return json(method === "DELETE" ? { ok: true } : memory);
@@ -319,7 +419,10 @@ export async function handle(req: Request, parts: string[]) {
         return json(await listConversations(user.id));
       if (parts.length === 2) {
         const id = z.uuid().parse(parts[1]);
-        if (method === "GET") return json(await getConversation(user.id, id));
+        if (method === "GET")
+          return json(
+            await getConversation(user.id, id, false, new Date(), cookie(req)),
+          );
         if (method === "PATCH" || method === "DELETE") {
           checkOrigin(req);
           const rows =
@@ -536,6 +639,82 @@ export async function handle(req: Request, parts: string[]) {
         ),
       );
     }
+    if (path === "admin/week-publications" && method === "GET")
+      return json(await readWeekPublications());
+    if (path === "admin/week-publications" && method === "POST")
+      return json(
+        await setWeekCurrent(
+          await req.json().catch(() => null),
+          user.id,
+          digest(cookie(req)),
+        ),
+      );
+    if (path === "admin/week-rules" && method === "GET")
+      return json(await readWeekRules());
+    if (path === "admin/week-rules/preview" && method === "POST")
+      return json(await previewWeekRule(await req.json().catch(() => null)));
+    if (path === "admin/week-rules" && method === "POST")
+      return json(await saveWeekRule(await req.json().catch(() => null), user));
+    if (path === "admin/week-tasks" && method === "GET")
+      return json(await readWeekTasks());
+    if (
+      /^admin\/week-tasks(?:\/(run|retry))?$/.test(path) &&
+      method === "POST"
+    ) {
+      const action =
+        parts[2] === "run" || parts[2] === "retry" ? parts[2] : "settings";
+      return json(
+        await manageWeekTask(action, await req.json().catch(() => null), user),
+        action === "settings" ? 200 : 202,
+      );
+    }
+    if (path === "admin/week-supplements" && method === "GET")
+      return json(await listWeekSupplements());
+    if (path === "admin/week-supplements" && method === "POST")
+      return json(
+        await reviewWeekSupplement(await req.json().catch(() => null), user),
+      );
+    if (path === "admin/friday-report-settings" && method === "POST") {
+      await saveFridayReportSettings(await req.json(), user);
+      return json({ ok: true });
+    }
+    if (
+      /^admin\/friday-schedule\/[^/]+\/generate$/.test(path) &&
+      method === "POST"
+    )
+      return json(
+        {
+          job_id: await requestFridayReport(
+            z.uuid().parse(parts[2]),
+            await req.json(),
+          ),
+        },
+        202,
+      );
+    const purpose = parts[1] === "friday-schedule" ? "friday" : "daily";
+    if (
+      (path === "admin/sync-schedule" || path === "admin/friday-schedule") &&
+      (method === "GET" || method === "POST")
+    ) {
+      const now = new Date();
+      if (method === "POST")
+        await saveSyncSchedule(await req.json(), now, purpose);
+      return json(await readSyncSchedule(now, purpose));
+    }
+    if (
+      /^admin\/(sync|friday)-schedule\/[^/]+\/retry$/.test(path) &&
+      method === "POST"
+    )
+      return json(
+        {
+          job_id: await retryScheduledSync(
+            z.uuid().parse(parts[2]),
+            new Date(),
+            purpose,
+          ),
+        },
+        202,
+      );
     if (path === "admin/report-schedule" && method === "GET") {
       const [schedule] = await query(
         "SELECT * FROM report_schedule WHERE id=1",
@@ -581,12 +760,45 @@ export async function handle(req: Request, parts: string[]) {
         )[0],
       );
     }
-    if (path === "admin/snapshots" && method === "GET")
-      return json(
-        await query(
-          "SELECT id,created_at,data->>'source' AS source,data->'graph'->'snapshot' AS metadata, (SELECT jsonb_agg(DISTINCT n->>'status') FROM jsonb_each(data->'graph'->'nodes') AS x(k,n) WHERE n->>'type'='k') AS statuses FROM snapshots ORDER BY created_at DESC LIMIT 100",
-        ),
+    if (path === "admin/snapshots" && method === "GET") {
+      const rows = await query(
+        `SELECT s.id,s.created_at,o.source_url AS source,r.purpose,
+            o.snapshot_id IS NULL AS legacy,
+            jsonb_build_object('extractedAt',o.observed_at,'readStartedAt',o.read_started_at,
+              'source',o.source_url,'scope',o.source_scope,'timezone',o.timezone,'versions',o.versions) AS metadata,
+            ARRAY(SELECT DISTINCT status FROM okr_nodes WHERE snapshot_id=s.id AND kind='k' ORDER BY status) AS statuses,
+            (SELECT jsonb_agg(jsonb_build_object('id',v.id,'kind',v.kind,'statuses',v.statuses,
+              'cutoffDate',to_char(v.period_end AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD'))
+              ORDER BY v.period_end DESC,v.created_at DESC)
+              FROM okr_week_versions v WHERE v.due_snapshot_id=s.id AND v.rule_number IS NULL) AS weeks,
+            (SELECT jsonb_build_object(
+               'count', count(*) FILTER (WHERE extra=0),
+               'reasons', jsonb_agg(DISTINCT time_missing_reason),
+               'cutoffs', jsonb_agg(DISTINCT business_date + (12-extract(isodow FROM business_date)::int)%7 + extra))
+             FROM okr_logs CROSS JOIN (VALUES (0),(7)) offsets(extra)
+             WHERE snapshot_id=s.id AND filled_at IS NULL AND body ~ '[^[:space:]]'
+               AND (extra=0 OR extract(isodow FROM business_date)=5)
+             HAVING count(*) > 0) AS time_gaps
+           FROM snapshots s LEFT JOIN okr_snapshots o ON o.snapshot_id=s.id
+           LEFT JOIN LATERAL (SELECT purpose FROM sync_runs WHERE snapshot_id=s.id ORDER BY purpose DESC LIMIT 1) r ON true
+           ORDER BY s.created_at DESC LIMIT 100`,
       );
+      const legacy = rows.filter((r) => r.legacy);
+      if (legacy.length) {
+        const old = await query(
+          `SELECT id,data->>'source' AS source,data#>'{graph,snapshot}' AS metadata,
+            (SELECT jsonb_agg(DISTINCT n->>'status') FROM jsonb_each(data#>'{graph,nodes}') AS x(k,n) WHERE n->>'type'='k') AS statuses
+            FROM snapshots WHERE id=ANY($1::uuid[])`,
+          [legacy.map((s) => s.id)],
+        );
+        for (const row of legacy)
+          Object.assign(
+            row,
+            old.find((o) => o.id === row.id),
+          );
+      }
+      return json(rows);
+    }
     if (path === "admin/manual-runs" && method === "POST")
       return json(await enqueueManualRun(await req.json(), user.id), 202);
     if (path === "admin/instructions/interpret" && method === "POST") {
@@ -597,6 +809,8 @@ export async function handle(req: Request, parts: string[]) {
         await prepareInstruction(text, modelId, req.signal, previous),
       );
     }
+    if (path === "admin/instructions/progress-weeks" && method === "GET")
+      return json(await transaction(progressWeeks));
     if (path === "admin/instructions/coverage" && method === "POST")
       return json({
         kind: "coverage",
@@ -609,18 +823,18 @@ export async function handle(req: Request, parts: string[]) {
         "INSERT INTO jobs(id,kind,status,input) VALUES($1,'sync','queued',$2) ON CONFLICT DO NOTHING RETURNING *",
         [randomUUID(), { configId: cfg.id }],
       );
-      return json(
-        j ||
-          (
-            await query(
-              "SELECT * FROM jobs WHERE kind='sync' AND status IN ('queued','running')",
-            )
-          )[0],
-        202,
+      if (j) return json(j, 202);
+      const [manual] = await query(
+        `SELECT * FROM jobs WHERE kind='sync' AND status IN ('queued','running')
+         AND NOT (input ? 'syncRunId') AND input->>'configId'=$1`,
+        [cfg.id],
       );
+      if (!manual)
+        throw new HttpError(409, "已有其他同步任务，请待其结束后再手动拉取");
+      return json(manual, 202);
     }
     if (path === "admin/report-runs" && method === "POST") {
-      const body = runSchema.parse(await req.json());
+      const body = runSchema.strict().parse(await req.json());
       await configuration(body.modelId, "model");
       await configuration(body.workflowId, "workflow");
       await requireSnapshot(body.snapshotId);
@@ -636,18 +850,7 @@ export async function handle(req: Request, parts: string[]) {
     }
     if (/^admin\/jobs\/[^/]+\/retry$/.test(path) && method === "POST") {
       const id = z.uuid().parse(parts[2]);
-      const [job] = await query(
-        `UPDATE jobs SET status='queued',stage=CASE WHEN input @> '{"syncBefore":true}' AND NOT (input ? 'snapshotId')
-         THEN '等待重新同步' ELSE '等待继续生成' END,error=NULL,finished_at=NULL,started_at=NULL,heartbeat_at=NULL
-         WHERE id=$1 AND kind='report' AND status IN ('failed','interrupted')
-           AND NOT EXISTS(SELECT 1 FROM reports WHERE job_id=$1) RETURNING *`,
-        [id],
-      );
-      if (!job)
-        throw new HttpError(
-          409,
-          "该任务无法重试，可能已在执行或已生成报告，请刷新列表",
-        );
+      const job = await transaction((c) => retryReport(c, id));
       return json(job, 202);
     }
     if (path === "admin/jobs" && method === "GET")
@@ -664,97 +867,39 @@ export async function handle(req: Request, parts: string[]) {
       if (!j) throw new HttpError(404, "任务不存在");
       return json(j);
     }
-    if (/^admin\/reports\/[^/]+$/.test(path) && method === "GET") {
-      const [report] = await query("SELECT * FROM reports WHERE id=$1", [
-        z.uuid().parse(parts[2]),
-      ]);
-      if (!report) throw new HttpError(404, "报告不存在");
-      return json({ ...report, meetingFocus: editableFocus(report.data) });
-    }
-    if (/^admin\/reports\/[^/]+\/focus$/.test(path) && method === "POST") {
-      const sourceId = z.uuid().parse(parts[2]);
-      const edits = focusEditSchema.parse(await req.json());
+    if (/^admin\/reports\/[^/]+$/.test(path) && method === "GET")
+      return json(await reviewReport(z.uuid().parse(parts[2]), user.id));
+    if (/^admin\/reports\/[^/]+\/update$/.test(path) && method === "POST")
       return json(
-        await transaction(async (c) => {
-          const {
-            rows: [state],
-          } = await c.query(
-            "SELECT report_id FROM app_state WHERE id=1 FOR UPDATE",
-          );
-          if (state?.report_id !== sourceId)
-            throw new HttpError(
-              409,
-              "报告已更新或尚未发布，请载入最新已发布报告后编辑；当前输入已保留",
-            );
-          const {
-            rows: [original],
-          } = await c.query("SELECT * FROM reports WHERE id=$1", [sourceId]);
-          if (!original) throw new HttpError(404, "报告不存在");
-          const data = editFocus(original.data, edits, sourceId);
-          const changes = focusChanges(original.data, data);
-          if (!Object.keys(changes).length)
-            return {
-              id: sourceId,
-              data: original.data,
-              published: true,
-              unchanged: true,
-            };
-          const {
-            rows: [created],
-          } = await c.query(
-            "INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3) RETURNING id,created_at",
-            [randomUUID(), original.snapshot_id, data],
-          );
-          await c.query(
-            "INSERT INTO report_focus_edits(id,before_report_id,after_report_id,admin_id,changes) VALUES($1,$2,$3,$4,$5)",
-            [randomUUID(), sourceId, created.id, user.id, changes],
-          );
-          await c.query("UPDATE app_state SET report_id=$1 WHERE id=1", [
-            created.id,
-          ]);
-          return {
-            ...created,
-            data,
-            snapshot_id: original.snapshot_id,
-            run: data.run,
-            stats: data.stats,
-            model: data.model,
-            published: true,
-            edited_at: data.editedAt,
-            source_report_id: sourceId,
-          };
-        }),
+        await requestWeekUpdate(
+          z.uuid().parse(parts[2]),
+          await req.json().catch(() => null),
+          user.id,
+          digest(cookie(req)),
+        ),
+        202,
       );
-    }
-    if (path === "admin/reports" && method === "GET")
+    if (
+      /^admin\/reports\/[^/]+\/(revisions|focus|publish)$/.test(path) &&
+      method === "POST"
+    )
       return json(
-        await query(
-          `SELECT r.id,r.snapshot_id,r.created_at,r.data->'stats' AS stats,r.data->'run' AS run,
-             COALESCE(r.data->>'instructionVersion',r.data->>'workflowVersion') AS instruction_version,
-             r.data->>'model' AS model,r.data->>'editedAt' AS edited_at,r.data->>'sourceReportId' AS source_report_id,
-             (s.report_id=r.id) AS published,
-             (r.data ? 'editedAt' OR EXISTS(SELECT 1 FROM publications p WHERE p.report_id=r.id)) AS was_published
-           FROM reports r CROSS JOIN app_state s ORDER BY r.created_at DESC LIMIT 100`,
+        await updateReport(
+          parts[3],
+          z.uuid().parse(parts[2]),
+          await req.json().catch(() => null),
+          user.id,
+          digest(cookie(req)),
         ),
       );
-    if (/^admin\/reports\/[^/]+\/publish$/.test(path) && method === "POST") {
-      const id = z.uuid().parse(parts[2]);
-      await transaction(async (c) => {
-        const r = await c.query("SELECT id FROM reports WHERE id=$1", [id]);
-        if (!r.rowCount) throw new HttpError(404, "报告不存在");
-        const {
-          rows: [state],
-        } = await c.query(
-          "SELECT report_id FROM app_state WHERE id=1 FOR UPDATE",
-        );
-        if (state?.report_id === id) return;
-        await c.query("UPDATE app_state SET report_id=$1 WHERE id=1", [id]);
-        await c.query(
-          "INSERT INTO publications(id,report_id,admin_id) VALUES($1,$2,$3)",
-          [randomUUID(), id, user.id],
-        );
-      });
-      return json({ ok: true });
+    if (path === "admin/reports" && method === "GET") {
+      const { limit, offset } = reportPageInput.parse(searchInput(req));
+      return json(
+        await query(
+          `${adminReports} ORDER BY r.created_at DESC,r.id LIMIT $1 OFFSET $2`,
+          [limit, offset],
+        ),
+      );
     }
     throw new HttpError(404, "接口不存在");
   } catch (e) {

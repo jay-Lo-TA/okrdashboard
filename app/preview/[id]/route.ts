@@ -1,5 +1,7 @@
 import { admin, HttpError, loginRedirect } from "../../../lib/auth";
-import { query } from "../../../lib/db";
+import { transaction } from "../../../lib/db";
+import { readReportPage } from "../../../lib/report-page";
+import { readSnapshotGraph } from "../../../lib/okr-graph";
 import { renderDashboard } from "../../../lib/render";
 export const dynamic = "force-dynamic";
 export async function GET(
@@ -11,22 +13,22 @@ export async function GET(
     const { id } = await ctx.params;
     if (!/^[\da-f-]{36}$/i.test(id))
       return new Response("无效 ID", { status: 400 });
-    const [r] = await query(
-      "SELECT r.*, (s.report_id=r.id) AS published FROM reports r CROSS JOIN app_state s WHERE r.id=$1",
-      [id],
-    );
+    const r = await transaction((c) => readReportPage(c, id, "preview"));
     if (!r) return new Response("报告不存在", { status: 404 });
-    const [s] = await query("SELECT data FROM snapshots WHERE id=$1", [
-      r.snapshot_id,
-    ]);
+    const graph =
+      r.snapshotId && r.page.week?.status !== "gap"
+        ? await transaction((c) => readSnapshotGraph(c, r.snapshotId!, "admin"))
+        : null;
     const html = await renderDashboard(
-      s.data.graph,
+      graph,
       r.data,
       undefined,
       r.id,
       true,
       r.published,
       account,
+      r.snapshotId ?? undefined,
+      r.page,
     );
     return new Response(
       html.replace(

@@ -124,17 +124,23 @@ test("管理员可折叠侧栏、打开后台，返回对话前提示未提交�
   await page.getByRole("button", { name: "新建对话" }).click();
   await expect(page.getByRole("textbox", { name: "提问" })).toBeFocused();
   await page.getByRole("link", { name: "进度日志" }).click();
-  await page.locator(".meeting-edit-button").first().click();
-  const draft = page.locator(".meeting-column-editor textarea");
+  await page.getByRole("button", { name: "修订报告" }).click();
+  await expect(page).toHaveURL(/\/preview\//);
+  const draft = page.locator(".kr-item .review-input").first();
   await draft.fill("尚未提交");
   const prompt = page.waitForEvent("dialog").then(async (dialog) => {
     await dialog.dismiss();
     return dialog.type();
   });
-  await page.getByRole("link", { name: "返回对话" }).click();
+  await page
+    .getByRole("link", { name: "返回工作台" })
+    .click({ noWaitAfter: true });
   expect(await prompt).toBe("beforeunload");
   await expect(draft).toHaveValue("尚未提交");
-  await page.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: "取消编辑" }).click();
+  await expect(draft).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL("/dashboard?view=report");
   await page.getByRole("link", { name: "返回对话" }).click();
   await expect(page).toHaveURL("/");
 });

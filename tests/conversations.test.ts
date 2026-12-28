@@ -133,6 +133,14 @@ test("个人会话的归属、请求去重、重试与持久化", async (t) => {
       target: { type: "node", id: "k1" },
     },
   ];
+  await query("INSERT INTO reports(id,data) VALUES($1,$2)", [
+    sources[0].versionId,
+    { run: { start: "2026-12-14", end: "2026-12-20" } },
+  ]);
+  await query(
+    "INSERT INTO publications(id,report_id,admin_id) VALUES($1,$2,$3)",
+    [randomUUID(), sources[0].versionId, admin.id],
+  );
   const answer = { status: "completed" as const, content: "合成回答", sources };
   assert.equal(
     (await a.call(path + "/messages", "POST", { role: "assistant", ...answer }))

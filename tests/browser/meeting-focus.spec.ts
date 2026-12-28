@@ -2,13 +2,45 @@ import { test, expect, type Page } from "./login";
 import { defaultSystemInstruction } from "../../lib/system-instruction";
 import { schemaFromRules } from "../../lib/instruction-rules";
 import { generate } from "../../lib/reports";
+import { reportPage } from "../../lib/report-page";
 import { snapshot, run, mockModel } from "../fixtures";
 import { encrypt } from "../../lib/security";
 import { renderDashboard } from "../../lib/render";
-import { editFocus } from "../../lib/meeting-focus";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
+
+async function switchDetailsImmediately(page: Page) {
+  // Open the next column in the same task, before the queued close event fires.
+  const result = await page.locator("#report-view").evaluate((view) => {
+    const trigger = (key: string) =>
+      view.querySelector<HTMLButtonElement>(
+        `[data-focus-category="${key}"] .meeting-details-button`,
+      )!;
+    const changes = trigger("changes");
+    const risks = trigger("risks");
+    changes.focus();
+    changes.click();
+    view.querySelector<HTMLDialogElement>("dialog[open]")!.close();
+    const restored = document.activeElement === changes;
+    risks.focus();
+    risks.click();
+    return {
+      restored,
+      opened: view
+        .querySelector("dialog[open]")
+        ?.getAttribute("data-focus-category"),
+    };
+  });
+  expect(result).toEqual({ restored: true, opened: "risks" });
+  await expect(
+    page.getByRole("dialog", { name: "风险预警", exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "查看风险预警详情" }),
+  ).toBeFocused();
+}
 
 for (const width of [1440, 390])
   test(`下载独立报告离线保留四栏详情与原文 ${width}`, async ({
@@ -95,6 +127,7 @@ for (const width of [1440, 390])
       report.entries[0].logs[0].body,
     );
     expect(await page.evaluate(() => (window as any).injected)).toBeUndefined();
+    await switchDetailsImmediately(page);
     for (const key of ["missing", "risks", "resources", "changes"]) {
       const column = page.locator(`[data-focus-category="${key}"]`);
       await column.locator("h3").dblclick();
@@ -193,42 +226,55 @@ async function setup(page: Page, options: { failSave?: boolean } = {}) {
   let published = { id: sourceId, data: original };
   let edited: any;
   let publishes = 0;
-  let hold = false,
-    release: (() => void) | undefined;
-  await page.route("**/api/reports/current", async (route) => {
-    const report = published;
-    if (hold) {
-      hold = false;
-      await new Promise<void>((resolve) => {
-        release = resolve;
-      });
-    }
-    return route.fulfill({ json: { report } });
-  });
+  let stale = false;
+  await page.route("**/api/reports/current", (route) =>
+    route.fulfill({
+      json: { report: { ...published, page: reportPage(published.data) } },
+    }),
+  );
   await page.route("**/api/admin/**", (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/session")) return route.continue();
-    if (path.endsWith("/focus")) {
-      if (options.failSave)
-        return route.fulfill({ status: 503, json: { error: "保存暂不可用" } });
+    if (path.endsWith("/revisions") || path.endsWith("/publish")) {
       const id = path.split("/").at(-2)!;
-      if (id !== published.id)
+      const body = route.request().postDataJSON();
+      expect(body).toMatchObject({ baseId: id, previewToken: "token-" + id });
+      if (stale)
         return route.fulfill({
           status: 409,
-          json: {
-            error: "报告已更新，请载入最新已发布报告后编辑；当前输入已保留",
-          },
+          json: { error: "报告已更新，请重新预览最新版本" },
         });
-      edited = route.request().postDataJSON();
-      records[newId] = editFocus(published.data, edited, id);
-      published = { id: newId, data: records[newId] };
-      return route.fulfill({ json: { ...published, published: true } });
+      if (path.endsWith("/publish")) {
+        expect(body.confirmed).toBe(true);
+        publishes++;
+        published = { id, data: records[id] };
+        return route.fulfill({ json: { ok: true, id } });
+      }
+      if (options.failSave) return route.abort("internetdisconnected");
+      edited = body;
+      const next = structuredClone(records[id]);
+      for (const [key, values] of Object.entries<string[]>(body.meetingFocus))
+        values.forEach((value, i) => (next.meetingFocus[key][i].text = value));
+      records[newId] = next;
+      return route.fulfill({ json: { id: newId } });
     }
-    if (path.endsWith("/publish")) publishes++;
     const id = path.split("/").at(-1)!;
     if (records[id])
       return route.fulfill({
-        json: { id, data: records[id], meetingFocus: records[id].meetingFocus },
+        json: {
+          id,
+          data: records[id],
+          page: reportPage(records[id]),
+          meetingFocus: records[id].meetingFocus,
+          review: {
+            originalId: sourceId,
+            latestId: stale ? newId : id,
+            revision: id === sourceId ? 0 : 1,
+            status: id === published.id ? "current" : "pending",
+            previewToken: stale ? null : "token-" + id,
+            history: [],
+          },
+        },
       });
     if (path.endsWith("/reports"))
       return route.fulfill({
@@ -238,7 +284,9 @@ async function setup(page: Page, options: { failSave?: boolean } = {}) {
             run: original.run,
             stats: original.stats,
             model: original.model,
-            published: false,
+            created_at: original.generatedAt,
+            published: true,
+            review_status: "current",
           },
         ],
       });
@@ -271,157 +319,138 @@ async function setup(page: Page, options: { failSave?: boolean } = {}) {
   return {
     edits: () => edited,
     publishes: () => publishes,
-    holdRefresh: () => {
-      hold = true;
-    },
-    refreshPending: () => !!release,
-    releaseRefresh: () => release?.(),
-    publishAnother: () => {
-      published = { id: "another-report", data: original };
+    publishedId: () => published.id,
+    conflict: () => {
+      stale = true;
     },
     allowSave: () => {
       options.failSave = false;
     },
   };
 }
-test("在四栏内部直接确认更新，切换关系图保留输入，不走预览发布", async ({
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+test("旧重点入口进入修订稿，保存与确认分开，切换视图与离开提醒保护输入", async ({
   page,
 }, testInfo) => {
   const saved = await setup(page);
-  await page.locator(".kr-item").first().focus();
-  await page.getByRole("button", { name: "编辑风险预警", exact: true }).click();
-  const field = page.getByRole("textbox", { name: "风险预警", exact: true });
+  await button(page, "编辑风险预警").press("Enter");
+  await expect(page).toHaveURL(new RegExp("/preview/" + sourceId));
+  const field = page.locator("[data-focus-category=risks] textarea");
+  await expect(field).toBeFocused();
   await expect(field).toHaveValue("验收证据需要补齐，避免影响交付判断。");
   await expect(
-    page.locator('[data-focus-category="risks"] textarea'),
-  ).toHaveCount(1);
-  await expect(page.locator(".meeting-column ul:visible")).toHaveCount(3);
+    page.locator("[data-focus-category=missing] textarea"),
+  ).toHaveCount(0);
   await field.fill("人工核对：等待验收。");
-  const blocked = page.waitForEvent("dialog");
-  const clicked = page.getByRole("button", { name: "下载独立 HTML" }).click();
-  const alert = await blocked;
-  expect(alert.message()).toContain("请先确认或取消");
-  await alert.accept();
-  await clicked;
-  await expect(field).toHaveValue("人工核对：等待验收。");
+  await expect(button(page, "下载独立 HTML")).toBeDisabled();
+  await expect(button(page, "确认复核并发布")).toHaveCount(0);
   await page.locator("#canvas-tab").click();
   await page.locator("#plus").click();
   await page.locator("#report-tab").click();
   await expect(field).toHaveValue("人工核对：等待验收。");
-  await page.goBack();
-  await expect(page.locator("#canvas-view")).toBeVisible();
-  await page.goForward();
+  const blocked = page.waitForEvent("dialog");
+  const leave = page
+    .getByRole("link", { name: "返回工作台" })
+    .click({ noWaitAfter: true });
+  const dialog = await blocked;
+  expect(dialog.type()).toBe("beforeunload");
+  await dialog.dismiss();
+  await leave;
   await expect(field).toHaveValue("人工核对：等待验收。");
-  await page.getByRole("button", { name: "确认修改", exact: true }).click();
+  await page.emulateMedia({ media: "print" });
+  await expect(field).toBeHidden();
+  await expect(page.locator("[data-focus-category=risks] li p")).toHaveText(
+    "验收证据需要补齐，避免影响交付判断。",
+  );
+  await expect(page.locator(".preview-bar")).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+  await button(page, "保存草稿").click();
   await expect(page.locator("#report-view")).toHaveAttribute(
     "data-report-id",
     newId,
   );
-  await expect(page.locator('[data-focus-category="risks"]')).toContainText(
+  await expect(page.locator("[data-focus-category=risks]")).toContainText(
     "人工核对：等待验收。",
   );
-  await expect(
-    page.locator(".kr-item").first().locator(".progress-log-text"),
-  ).toBeVisible();
-  await expect(page.locator(".meeting-column-editor")).toHaveCount(0);
-  expect(saved.edits().risks).toEqual(["人工核对：等待验收。"]);
-  expect(saved.edits().resources).toEqual(["需要协调测试人员与验证时间。"]);
+  await expect(page.locator("#report-view textarea")).toHaveCount(0);
+  expect(saved.edits().meetingFocus).toEqual({
+    risks: ["人工核对：等待验收。"],
+  });
   expect(saved.publishes()).toBe(0);
+  expect(saved.publishedId()).toBe(sourceId);
+  await button(page, "确认复核并发布").click();
+  await expect(button(page, "当前已发布")).toBeDisabled();
+  expect(saved.publishedId()).toBe(newId);
+  expect(saved.publishes()).toBe(1);
   const downloaded = page.waitForEvent("download");
-  await page.getByRole("button", { name: "下载独立 HTML" }).click();
+  await button(page, "下载独立 HTML").click();
   const output = testInfo.outputPath("confirmed-report.html");
   await (await downloaded).saveAs(output);
   const exported = await readFile(output, "utf8");
   expect(exported).toContain("人工核对：等待验收。");
-  expect(exported).not.toContain("验收证据需要补齐，避免影响交付判断。");
-  await expect(
-    page.getByRole("link", { name: "预览并发布草稿", exact: true }),
-  ).toHaveCount(0);
-  await page.locator("#canvas-tab").click();
-  await expect(page.locator("#zoom")).toHaveText("110%");
+  expect(exported).not.toMatch(/验收证据需要补齐|token-|previewToken|查看修改/);
   await page.reload();
-  await page.locator("#report-tab").click();
-  await expect(page.locator('[data-focus-category="risks"]')).toContainText(
+  await expect(page.locator("[data-focus-category=risks]")).toContainText(
     "人工核对：等待验收。",
   );
 });
-test("确认失败保留输入，可直接重试；取消还原原文", async ({ page }) => {
+test("断网保留输入，可直接重试；取消还原已保存文字", async ({ page }) => {
   const saved = await setup(page, { failSave: true });
-  await page.getByRole("button", { name: "编辑变更信号", exact: true }).click();
-  const field = page.getByRole("textbox", { name: "变更信号", exact: true });
+  await button(page, "编辑变更信号").click();
+  const field = page.locator("[data-focus-category=changes] textarea");
   await field.fill("暂存修改");
-  await page.getByRole("button", { name: "确认修改", exact: true }).click();
-  await expect(
-    page.locator(".meeting-column-editor [role=alert]"),
-  ).toContainText("当前输入已保留");
+  await button(page, "保存草稿").click();
+  await expect(page.locator(".preview-bar [role=alert]")).toContainText(
+    "当前输入已保留",
+  );
   await expect(field).toHaveValue("暂存修改");
   saved.allowSave();
-  await page.getByRole("button", { name: "确认修改", exact: true }).click();
-  await expect(page.locator('[data-focus-category="changes"]')).toContainText(
+  await button(page, "保存草稿").click();
+  await expect(page.locator("[data-focus-category=changes]")).toContainText(
     "暂存修改",
   );
-  await page.getByRole("button", { name: "编辑变更信号", exact: true }).click();
+  await button(page, "编辑草稿").click();
   await field.fill("放弃这次修改");
-  await page.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(page.locator('[data-focus-category="changes"]')).toContainText(
+  await button(page, "取消编辑").click();
+  await expect(page.locator("[data-focus-category=changes]")).toContainText(
     "暂存修改",
   );
-  await expect(
-    page.locator('[data-focus-category="changes"]'),
-  ).not.toContainText("放弃这次修改");
+  await expect(page.locator("[data-focus-category=changes]")).not.toContainText(
+    "放弃这次修改",
+  );
+  expect(saved.publishedId()).toBe(sourceId);
 });
-test("确认后的新版本不会被尚在途中的旧自动刷新覆盖", async ({ page }) => {
-  const saved = await setup(page);
-  saved.holdRefresh();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect.poll(saved.refreshPending).toBe(true);
-  await page.getByRole("button", { name: "编辑风险预警", exact: true }).click();
-  await page
-    .getByRole("textbox", { name: "风险预警", exact: true })
-    .fill("确认后应保持的调整");
-  await page.getByRole("button", { name: "确认修改", exact: true }).click();
-  await expect(page.locator("#report-view")).toHaveAttribute(
-    "data-report-id",
-    newId,
-  );
-  const response = page.waitForResponse((r) =>
-    r.url().endsWith("/api/reports/current"),
-  );
-  saved.releaseRefresh();
-  await response;
-  await expect(page.locator("#report-view")).toHaveAttribute(
-    "data-report-id",
-    newId,
-  );
-  await expect(page.locator('[data-focus-category="risks"]')).toContainText(
-    "确认后应保持的调整",
-  );
-});
-test("编辑期间冻结自动更新，并发变更冲突时保留输入而不覆盖新版本", async ({
+for (const action of ["保存草稿", "确认复核并发布"])
+  test(action + "遭遇版本冲突时保留输入，并引导重新预览", async ({ page }) => {
+    const saved = await setup(page);
+    await button(page, "编辑风险预警").click();
+    const field = page.locator("[data-focus-category=risks] textarea");
+    await field.fill("并发修改时本地输入");
+    if (action === "确认复核并发布") {
+      await button(page, "保存草稿").click();
+      await expect(button(page, action)).toBeEnabled();
+    }
+    saved.conflict();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await button(page, action).click();
+    await expect(page.locator(".preview-bar [role=alert]")).toContainText(
+      "最新版本",
+    );
+    await expect(
+      page.getByRole("link", { name: "查看最新版本" }),
+    ).toHaveAttribute("target", "_blank");
+    if (action === "保存草稿")
+      await expect(field).toHaveValue("并发修改时本地输入");
+    else
+      await expect(page.locator("[data-focus-category=risks]")).toContainText(
+        "并发修改时本地输入",
+      );
+    expect(saved.publishedId()).toBe(sourceId);
+  });
+test("报告管理打开只读预览，需进入编辑模式才可修订会前重点", async ({
   page,
 }) => {
-  const saved = await setup(page);
-  await page.getByRole("button", { name: "编辑风险预警", exact: true }).click();
-  const field = page.getByRole("textbox", { name: "风险预警", exact: true });
-  await field.fill("尚未确认的调整");
-  saved.publishAnother();
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect(page.locator("#report-view")).toHaveAttribute(
-    "data-report-id",
-    sourceId,
-  );
-  await page.getByRole("button", { name: "确认修改", exact: true }).click();
-  await expect(
-    page.locator(".meeting-column-editor [role=alert]"),
-  ).toContainText("报告已更新");
-  await expect(field).toHaveValue("尚未确认的调整");
-  await page.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(page.locator("#report-view")).toHaveAttribute(
-    "data-report-id",
-    "another-report",
-  );
-});
-test("草稿预览保持会前重点只读，报告管理打开预览", async ({ page }) => {
   await setup(page);
   await page.goto("/preview/" + sourceId);
   await expect(page.locator("#report-tab")).toHaveAttribute(
@@ -439,7 +468,7 @@ test("草稿预览保持会前重点只读，报告管理打开预览", async ({
   await expect(
     page.getByRole("button", { name: "发布报告", exact: true }),
   ).toHaveCount(0);
-  await expect(page.locator(".meeting-column-editor")).toHaveCount(0);
+  await expect(page.locator(".review-input")).toHaveCount(0);
 });
 test.describe("成员看板", () => {
   test.use({ account: "member-a" });
@@ -449,8 +478,54 @@ test.describe("成员看板", () => {
     await expect(page.locator(".meeting-edit-button")).toHaveCount(0);
   });
 });
+test("管理员看板对无人填写和无应填的周报均不提供修订入口", async ({ page }) => {
+  const report = await data();
+  report.run = {
+    ...report.run,
+    weekVersionId: "zero",
+    start: "2026-12-04T07:00:00+08:00",
+    end: "2026-12-11T07:00:00+08:00",
+  };
+  report.entries = [];
+  report.focus = [];
+  delete report.meetingFocus;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/reports/current", (route) =>
+    route.fulfill({
+      json: {
+        report: {
+          id: "empty-" + report.stats.total,
+          data: report,
+          page: reportPage(report),
+        },
+      },
+    }),
+  );
+  for (const total of [3, 0]) {
+    report.missing = Object.values(snapshot().graph.nodes)
+      .filter((n) => n.type === "k")
+      .slice(0, total);
+    report.stats = {
+      total,
+      filled: 0,
+      missing: total,
+      rate: total ? 0 : null,
+      logCount: 0,
+    };
+    report.owners = total ? [{ name: "负责人", filled: 0, total }] : [];
+    await page.goto("/dashboard?view=report");
+    await expect(page.locator("#report-view")).toHaveAttribute(
+      "data-report-id",
+      "empty-" + total,
+    );
+    await expect(page.locator(".stat .value").last()).toHaveText(
+      total ? "0.0%" : "无应填",
+    );
+    await expect(page.locator(".meeting-edit-button")).toHaveCount(0);
+  }
+});
 for (const width of [1440, 976, 390])
-  test(`原位编辑布局 ${width}`, async ({ page }) => {
+  test(`复核页编辑布局 ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 846 });
     await setup(page);
     await page
@@ -467,6 +542,9 @@ for (const width of [1440, 976, 390])
     await page
       .locator('[data-focus-category="risks"] textarea')
       .scrollIntoViewIfNeeded();
+    await expect(page.locator("#report-view .kr-item textarea")).toHaveCount(
+      10,
+    );
     await page.screenshot({
       path: `test-results/meeting-inline-${width}.png`,
       fullPage: true,
@@ -478,7 +556,15 @@ for (const width of [1440, 1156, 950, 620, 390])
     const report = await data();
     await page.setViewportSize({ width, height: 954 });
     await page.route("**/api/reports/current", (r) =>
-      r.fulfill({ json: { report: { id: "four-columns", data: report } } }),
+      r.fulfill({
+        json: {
+          report: {
+            id: "four-columns",
+            data: report,
+            page: reportPage(report),
+          },
+        },
+      }),
     );
     await page.goto("/dashboard?view=canvas");
     await page.locator("#report-tab").click();
@@ -626,7 +712,9 @@ for (const width of [1037, 390])
     let current = { id: "detail-original", data: r };
     await page.setViewportSize({ width, height: 853 });
     await page.route("**/api/reports/current", (route) =>
-      route.fulfill({ json: { report: current } }),
+      route.fulfill({
+        json: { report: { ...current, page: reportPage(current.data) } },
+      }),
     );
     await page.goto("/dashboard?view=canvas");
     await page.locator("#report-tab").click();
@@ -634,6 +722,7 @@ for (const width of [1037, 390])
       "data-report-id",
       "detail-original",
     );
+    await switchDetailsImmediately(page);
     const cards = page.locator(".meeting-column");
     for (let i = 0; i < 4; i++) {
       const rect = await cards.nth(i).boundingBox();
@@ -664,6 +753,9 @@ for (const width of [1037, 390])
       }
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
+      await expect(
+        page.locator(`[data-focus-category="${key}"] .meeting-details-button`),
+      ).toBeFocused();
     }
     const button = page.getByRole("button", {
       name: "查看风险预警详情",

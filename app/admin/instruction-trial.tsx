@@ -1,6 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
-import { reportPeriod } from "../../lib/schedule-time";
+import {
+  ReportPeriod,
+  archiveLabel,
+  snapshotLabel,
+  type Archive,
+} from "./report-details";
+import { beijingTime } from "../../public/report-format.js";
+import { reportPeriod, fridayPeriod } from "../../lib/schedule-time";
 import { focusKeys, focusLabels } from "../../public/meeting-focus.js";
 import { moduleLabels } from "./instruction-output";
 import type { SystemInstruction } from "../../lib/types";
@@ -47,6 +54,7 @@ export function InstructionTrial({
   const [versions, setVersions] = useState(compareIds);
   useEffect(() => setVersions(compareIds), [compareIds]);
   const [snapshotId, setSnapshotId] = useState<string>(snapshots[0]?.id || "");
+  const [weekVersionId, setWeekVersionId] = useState("");
   const [modelId, setModelId] = useState<string>(models[0]?.id || "");
   const [period, setPeriod] = useState(() =>
     reportPeriod("currentWeek", new Date()),
@@ -64,9 +72,13 @@ export function InstructionTrial({
   const options: string[] = snapshot?.statuses?.length
     ? snapshot.statuses
     : ["进行中"];
-  const statuses = selected ?? [
-    options.includes("进行中") ? "进行中" : options[0],
-  ];
+  const weeks: Archive[] = snapshot?.weeks ?? [];
+  const week = weeks.find((w) => w.id === weekVersionId);
+  const statuses = week
+    ? week.statuses === "all"
+      ? options
+      : week.statuses
+    : (selected ?? [options.includes("进行中") ? "进行中" : options[0]]);
   const targeted = scope === "kr" || scope === "owner";
 
   useEffect(() => {
@@ -143,7 +155,9 @@ export function InstructionTrial({
       return "请先修正当前编辑的系统指令或输出结构。";
     if (versions.some((id) => !history.some((v) => v.id === id)))
       return "请重新选择已保存的指令版本。";
-    if (!period.start || !period.end || period.start > period.end)
+    if (weekVersionId && !week) return "请重新选择可用的旧版周留档。";
+    if (week?.kind === "gap") return "留档证据不足，无法试跑该期。";
+    if (!week && (!period.start || !period.end || period.start > period.end))
       return "请检查日期，开始日期不能晚于结束日期。";
     if (!statuses.length) return "请至少选择一种 KR 状态。";
     if (!targeted) return "";
@@ -165,8 +179,7 @@ export function InstructionTrial({
           void request(endpoint, "POST", {
             snapshotId,
             modelId,
-            ...period,
-            statuses,
+            ...(week ? { weekVersionId } : { ...period, statuses }),
             scope,
             ...(targeted ? { target } : {}),
             ...(versions.length ? { versionIds: versions } : { draft }),
@@ -215,6 +228,7 @@ export function InstructionTrial({
             value={snapshotId}
             onChange={(id) => {
               setSnapshotId(id);
+              setWeekVersionId("");
               setSelected(undefined);
               setTarget("");
             }}
@@ -222,9 +236,8 @@ export function InstructionTrial({
             <option value="">请选择</option>
             {snapshots.map((s) => (
               <option key={s.id} value={s.id}>
-                {new Date(s.created_at).toLocaleString("zh-CN", {
-                  timeZone: "Asia/Shanghai",
-                })}{" "}
+                {snapshotLabel(s)} ·{" "}
+                {beijingTime(s.metadata?.extractedAt || s.created_at, "second")}{" "}
                 · {s.id.slice(0, 8)}
               </option>
             ))}
@@ -243,36 +256,69 @@ export function InstructionTrial({
               }))}
             />
           </SelectField>
-          <label className="field">
-            开始日期（上海时区）
-            <input
-              type="date"
-              required
-              value={period.start}
-              onChange={(e) => setPeriod({ ...period, start: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            结束日期（含）
-            <input
-              type="date"
-              required
-              value={period.end}
-              onChange={(e) => setPeriod({ ...period, end: e.target.value })}
-            />
-          </label>
-        </div>
-        <fieldset>
-          <legend>KR 状态</legend>
-          <StatusChecks
-            options={options}
-            selected={statuses}
-            onChange={(next) => {
-              setSelected(next);
+          <SelectField
+            label="统计口径"
+            value={weekVersionId}
+            onChange={(id) => {
+              setWeekVersionId(id);
               setTarget("");
             }}
-          />
-        </fieldset>
+          >
+            <option value="">按日试算（含首尾日期）</option>
+            {weeks.map((w) => (
+              <option key={w.id} value={w.id}>
+                {archiveLabel(w)}
+              </option>
+            ))}
+          </SelectField>
+          {!week && (
+            <>
+              <label className="field">
+                开始日期（上海时区）
+                <input
+                  type="date"
+                  required
+                  value={period.start}
+                  onChange={(e) =>
+                    setPeriod({ ...period, start: e.target.value })
+                  }
+                />
+              </label>
+              <label className="field">
+                结束日期（含）
+                <input
+                  type="date"
+                  required
+                  value={period.end}
+                  onChange={(e) =>
+                    setPeriod({ ...period, end: e.target.value })
+                  }
+                />
+              </label>
+            </>
+          )}
+        </div>
+        {week ? (
+          <p>
+            旧版周留档 ·{" "}
+            <ReportPeriod
+              run={{ ...fridayPeriod(week.cutoffDate), weekVersionId }}
+            />{" "}
+            · 固定状态 {statuses.map((s) => s || "未填写状态").join("、")}
+          </p>
+        ) : (
+          <fieldset>
+            <legend>KR 状态</legend>
+            <StatusChecks
+              options={options}
+              selected={statuses}
+              onChange={(next) => {
+                setSelected(next);
+                setTarget("");
+              }}
+            />
+          </fieldset>
+        )}
         <div className="trial-fields">
           <SelectField
             label="测试范围"
@@ -495,9 +541,17 @@ function TrialResults({
         {new Date(job.created_at).toLocaleString("zh-CN", {
           timeZone: "Asia/Shanghai",
         })}{" "}
-        · {scopes[input.scope]} · {input.start} 至 {input.end} ·{" "}
-        {input.statuses.map((s) => s || "未填写状态").join("、")} · 快照{" "}
-        {input.snapshotId.slice(0, 8)}
+        · {scopes[input.scope]} ·{" "}
+        {input.weekVersionId
+          ? (input.weekKind === "correction" ? "漏采更正" : "旧版周留档") +
+            " " +
+            input.weekVersionId.slice(0, 8)
+          : "按日试算"}{" "}
+        · <ReportPeriod run={input} /> ·{" "}
+        {input.statuses.map((s) => s || "未填写状态").join("、")} ·{" "}
+        {snapshotLabel(input)} {input.snapshotId.slice(0, 8)}{" "}
+        {input.extracted &&
+          " · " + beijingTime(input.extracted, "second") + "（北京时间）"}
       </p>
       {job.error && <p className="error notice">{job.error}</p>}
       <div className="trial-columns">

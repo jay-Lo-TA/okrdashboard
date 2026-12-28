@@ -115,7 +115,13 @@ test("工作台一次确认，同步后超时可继续，从预览页发布确�
       (await (await guest.request.get("/api/reports/current")).json()).report
         .id,
     ).toBe(old.report.id);
-    await page.getByRole("button", { name: "发布报告", exact: true }).click();
+    await expect(
+      page.getByRole("button", { name: "发布报告", exact: true }),
+    ).toHaveCount(0);
+    await expect(page.locator(".preview-bar")).toContainText("AI 初稿");
+    await page
+      .getByRole("button", { name: "确认复核并发布", exact: true })
+      .press("Enter");
     await expect(
       page.getByRole("button", { name: "当前已发布", exact: true }),
     ).toBeDisabled();
@@ -150,9 +156,9 @@ test("工作台一次确认，同步后超时可继续，从预览页发布确�
     await expect(
       preview.getByText("本周无进展", { exact: true }),
     ).toBeVisible();
-    await expect(preview.getByRole("button", { name: "发布报告" })).toHaveCount(
-      0,
-    );
+    await expect(
+      preview.getByRole("button", { name: /发布|编辑草稿|保存草稿/ }),
+    ).toHaveCount(0);
     await preview.locator(".meeting-column").first().dblclick();
     await expect(preview.getByRole("dialog")).toBeVisible();
     await preview.close();

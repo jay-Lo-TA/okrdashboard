@@ -66,7 +66,7 @@ export function ReportScheduleForm({
     <details className="panel report-schedule">
       <summary>定时生成草稿</summary>
       <p>
-        生成后仍需预览并发布。执行时间使用 Asia/Shanghai；定时任务由服务端运行。
+        这里按日期生成草稿，生成后仍需预览并发布。执行时间使用北京时间。周采集在「同步记录」中单独设置。
       </p>
       {!loaded ? (
         <button type="button" className="secondary" onClick={load}>

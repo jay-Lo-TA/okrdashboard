@@ -1,0 +1,177 @@
+.week-management {
+  --muted: #516660;
+  font-variant-numeric: tabular-nums;
+}
+.week-management .week-controls {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.week-management fieldset,
+.week-management .week-actions > * {
+  min-width: 0;
+}
+.week-management h3,
+.week-task p,
+.week-record p,
+.week-line .field,
+.week-actions .field {
+  margin: 0;
+}
+.week-current > strong,
+.week-record strong,
+.week-history strong,
+.week-option span {
+  display: block;
+  word-break: keep-all;
+  text-wrap: balance;
+}
+.week-management p,
+.week-task,
+.week-history,
+.week-record {
+  font-size: 13px;
+}
+.week-current {
+  background: var(--soft);
+  color: #184d42;
+  border-left: 3px solid var(--accent);
+  padding: 12px 16px;
+  margin-bottom: 8px;
+}
+.week-line,
+.week-actions,
+.week-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.week-line,
+.week-actions {
+  flex-wrap: wrap;
+}
+.week-line {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.week-line .field {
+  max-width: 100%;
+}
+.week-actions {
+  align-items: end;
+}
+.week-management .secondary {
+  margin: 0;
+  color: var(--accent);
+  border-color: #ceddd5;
+}
+.week-management .secondary:enabled:hover,
+.week-option:hover {
+  background: var(--soft);
+}
+.week-management button {
+  font-size: 13px;
+  padding: 7px 12px;
+}
+.week-management .queue-tabs {
+  padding: 0;
+  margin-bottom: 16px;
+}
+.week-management .queue-tabs button {
+  padding: 6px 0 10px;
+}
+.week-task,
+.week-record {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  align-items: center;
+  gap: 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+}
+.week-record {
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+}
+.week-attention + .week-task,
+.week-task:first-child {
+  padding-top: 4px;
+}
+.week-attention {
+  margin-bottom: 8px;
+}
+.week-task:last-of-type,
+.week-record:last-of-type {
+  border-bottom: 0;
+}
+.week-task + #week-runs {
+  margin-top: 20px;
+}
+.week-task .week-actions,
+.week-record .week-actions {
+  justify-content: end;
+}
+.week-task .field {
+  max-width: 100%;
+}
+.week-task .field input,
+.week-task .field select {
+  padding: 7px 10px;
+}
+.week-option {
+  cursor: pointer;
+  padding: 8px;
+  margin: 4px 0;
+  border-radius: 6px;
+}
+.week-option:has(:checked) {
+  background: var(--soft);
+  color: var(--accent);
+}
+.week-management input {
+  accent-color: var(--accent);
+}
+.week-management summary,
+.week-management a {
+  cursor: pointer;
+  color: var(--accent);
+}
+.week-management summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.week-history {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.week-history summary {
+  font-weight: 600;
+}
+.week-history article,
+.week-log {
+  padding: 14px 0;
+}
+.week-history article + article,
+.week-log + .week-log {
+  border-top: 1px solid var(--line);
+}
+.week-management .week-problem,
+.week-attention .secondary {
+  color: #923e29;
+}
+.week-body {
+  white-space: pre-wrap;
+  background: var(--wash);
+  padding: 12px;
+  margin: 8px 0;
+}
+@media (max-width: 1000px) {
+  .week-task,
+  .week-record {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  .week-task .week-actions,
+  .week-record .week-actions {
+    justify-content: start;
+  }
+}

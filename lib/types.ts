@@ -34,7 +34,7 @@ export const fieldKeys: Record<string, string[]> = {
     "rating",
   ],
   people: ["name", "account", "dept"],
-  logs: ["date", "krIds", "author", "body", "reportedProgress"],
+  logs: ["date", "filledAt", "krIds", "author", "body", "reportedProgress"],
 };
 export const catalogSchema = z.object({
   tables: z.array(
@@ -66,6 +66,7 @@ const binding = z.object({
   id: z.string().min(1),
   type: z.number().int(),
   targetTable: z.string().optional(),
+  verifiedFirstFill: z.boolean().optional(),
 });
 const table = z.object({
   id: z.string().regex(/^tbl[\w]+$/),
@@ -145,6 +146,11 @@ export type Node = {
 export type ProgressLog = {
   recordId: string;
   date: string;
+  createdAt?: string | null;
+  creationSnapshotId?: string | null;
+  filledAt?: string | null;
+  filledAtPrecision?: string | null;
+  snapshotId?: string;
   krIds: string[];
   author: string;
   body: string;
@@ -158,6 +164,8 @@ export type Graph = {
   snapshot: Record<string, unknown>;
 };
 export type Snapshot = {
+  sourceKey?: string;
+  filledAtField?: z.infer<typeof binding>;
   catalog?: Source["catalog"];
   graph: Graph;
   logs: ProgressLog[];
@@ -178,8 +186,24 @@ const periodError = "开始日期不能晚于结束日期";
 export const runSchema = reportParameters
   .extend({ snapshotId: z.uuid() })
   .refine(validPeriod, periodError);
-export type Run = z.infer<typeof runSchema>;
-export const manualRunSchema = z.discriminatedUnion("mode", [
+export const progressWeekSchema = z.enum(["currentWeek", "previousWeek"]);
+const progressTime = z.iso.datetime({ offset: true }).endsWith("+08:00");
+const progressRun = reportParameters.extend({
+  snapshotId: z.uuid(),
+  progressWeek: progressWeekSchema,
+  start: progressTime,
+  end: progressTime,
+});
+const validWeek = (v: { start: string; end: string }) =>
+  Date.parse(v.start) < Date.parse(v.end);
+export const draftRunSchema = z.union([
+  runSchema,
+  progressRun.refine(validWeek),
+]);
+export type Run = z.infer<typeof runSchema> & {
+  progressWeek?: z.infer<typeof progressWeekSchema>;
+};
+export const manualRunSchema = z.union([
   z.object({
     mode: z.literal("sync"),
     configId: z.uuid(),
@@ -197,8 +221,12 @@ export const manualRunSchema = z.discriminatedUnion("mode", [
       mode: z.literal("report"),
       snapshotId: z.uuid(),
       requestId: z.uuid(),
+      progressWeek: z.never().optional(),
     })
     .refine(validPeriod, periodError),
+  progressRun
+    .extend({ mode: z.literal("report"), requestId: z.uuid() })
+    .refine(validWeek),
 ]);
 export type ManualRun = z.infer<typeof manualRunSchema>;
 export type KrAnalysis = {
@@ -215,7 +243,14 @@ export type Report = {
   source: string;
   extractedAt: string;
   generatedAt: string;
-  run: Run;
+  run: Omit<Run, "statuses"> & {
+    statuses: string[] | "all";
+    weekVersionId?: string;
+    syncRunId?: string;
+    ruleNumber?: number;
+    previousReportId?: string | null;
+    contentSnapshotId?: string;
+  };
   workflowVersion: number;
   instructionVersion?: number;
   model: string;
@@ -235,6 +270,11 @@ export type Report = {
     reportedProgress?: number;
   }[];
   focus: string[];
+};
+
+export type StoredReport = Omit<Report, "stats"> & {
+  stats: Report["stats"] | null;
+  gaps?: import("./okr-coverage").Gap[];
 };
 
 export const reportScheduleSchema = z

@@ -1,4 +1,4 @@
-import { decrypt } from "./security";
+import { decrypt, digest } from "./security";
 import {
   catalogMetadata,
   roles,
@@ -16,7 +16,15 @@ export type Field = {
     options?: { id: string; name: string }[] | null;
   } | null;
 };
-export type RecordRow = { record_id: string; fields: Record<string, unknown> };
+export type RecordRow = {
+  record_id: string;
+  created_time?: number | string | null;
+  fields: Record<string, unknown>;
+};
+export function sourceKey(source: Source, base: string) {
+  const tables = roles.map((role) => source.tables[role].id);
+  return "feishu:" + digest(JSON.stringify([base, ...tables]));
+}
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export class FeishuPermissionError extends Error {
   readonly code = 99991672;
@@ -158,7 +166,7 @@ export class Feishu {
     if (!m) throw new Error("仅支持 Base 或 Wiki 链接");
     if (m[1] === "base") return m[2];
     const d = await this.request(`wiki/v2/spaces/get_node?token=${m[2]}`);
-    if (d.node?.obj_type !== "bitable")
+    if (d.node?.obj_type !== "bitable" || !d.node.obj_token)
       throw new Error("Wiki 节点不是多维表格");
     return d.node.obj_token as string;
   }
@@ -180,9 +188,13 @@ export class Feishu {
   async sync(
     source: Source,
     stage: (s: string) => Promise<void>,
+    expectedSourceKey?: string,
   ): Promise<Snapshot> {
     const token = await this.resolve(source.url),
       prefix = `bitable/v1/apps/${token}`;
+    const key = sourceKey(source, token);
+    if (expectedSourceKey !== undefined && key !== expectedSourceKey)
+      throw new Error("飞书来源与已绑定的多维表格或四表映射不符，已停止同步");
     for (let attempt = 0; attempt < 3; attempt++) {
       const readStartedAt = new Date().toISOString();
       await stage(`读取四表 · 第 ${attempt + 1} 次`);
@@ -213,13 +225,22 @@ export class Feishu {
           name: names.get(id)!,
         }));
         const fieldNames = encodeURIComponent(
-          JSON.stringify(bindings.map(({ name }) => name)),
+          JSON.stringify([...new Set(bindings.map(({ name }) => name))]),
         );
         const records: RecordRow[] = await this.pages(
-          `${tablePath}/records?field_names=${fieldNames}`,
+          `${tablePath}/records?field_names=${fieldNames}${role === "logs" ? "&automatic_fields=true" : ""}`,
         );
         raw[role] = records.map((r) => ({
           record_id: r.record_id,
+          ...(role === "logs"
+            ? {
+                created_time:
+                  typeof r.created_time === "number" ||
+                  typeof r.created_time === "string"
+                    ? r.created_time
+                    : null,
+              }
+            : {}),
           fields: Object.fromEntries(
             bindings.map(({ key, id, name }) => [
               key,
@@ -249,6 +270,7 @@ export class Feishu {
         catalogMetadata({ tables }),
       );
       snapshot.graph.snapshot.readStartedAt = readStartedAt;
+      snapshot.sourceKey = key;
       return snapshot;
     }
     throw new Error("同步期间数据持续变化，请稍后重试");
@@ -275,6 +297,7 @@ export function validateFields(
     title: [1],
     name: [1, 20],
     date: [5],
+    filledAt: [5],
     body: [1],
     reportedProgress: [1, 2, 20],
   };
@@ -357,7 +380,7 @@ function progress(v: unknown, unit: string) {
   return `${unit === "ratio" ? Math.round(n * 10000) / 100 : n}%`;
 }
 export function normalize(
-  source: Source,
+  source: Source | { url: string; tables?: never },
   raw: Record<string, RecordRow[]>,
   versions: Record<string, number>,
   catalog?: Source["catalog"],
@@ -374,9 +397,10 @@ export function normalize(
     key: string,
     value: unknown,
   ) => {
+    const table = source.tables?.[role];
     const field = catalog?.tables
-      .find((t) => t.table_id === source.tables[role].id)
-      ?.fields.find((f) => f.field_id === source.tables[role].fields[key]?.id);
+      .find((t) => t.table_id === table?.id)
+      ?.fields.find((f) => f.field_id === table?.fields[key]?.id);
     let result = text(value);
     if (field && [3, 4, 19, 20].includes(field.type))
       result = result.replace(
@@ -428,7 +452,10 @@ export function normalize(
         dept: label(role, "dept", f.dept),
         period: label(role, "period", f.period),
         status: label(role, "status", f.status),
-        progress: progress(f.progress, source.tables[role].progressUnit),
+        progress: progress(
+          f.progress,
+          source.tables?.[role].progressUnit ?? "text",
+        ),
         start: date(f.start),
         end: date(f.end),
         children: [],
@@ -470,8 +497,69 @@ export function normalize(
       if (nodes[p]?.type !== "k") throw new Error("父 KR 类型错误");
       add(p, n.id);
     }
-    n.shared = n.type === "k" ? n.objectiveIds.length : 0;
   }
+  const structure = graphStructure(nodes);
+  const logs: ProgressLog[] = raw.logs.map((r) => {
+    const f = r.fields,
+      krIds = refs(f.krIds);
+    if (krIds.some((id) => nodes[id]?.type !== "k"))
+      throw new Error("日志关联了不存在的 KR");
+    let p: number | undefined;
+    const t = text(f.reportedProgress);
+    if (t && source.tables) {
+      const n = Number(t.replace("%", ""));
+      if (!Number.isFinite(n)) throw new Error("日志自报进度无效");
+      p =
+        source.tables.logs.progressUnit === "ratio" && !t.includes("%")
+          ? n * 100
+          : n;
+      if (p < 0 || p > 100) throw new Error("日志百分比不在 0—100 范围");
+    }
+    if (p === undefined && krIds.length === 1) {
+      const matches = [
+        ...text(f.body).matchAll(
+          /(?:进度|完成度|完成率)[：:\s]*(\d+(?:\.\d+)?)\s*%/g,
+        ),
+      ].map((m) => Number(m[1]));
+      if (matches.length === 1 && matches[0] <= 100) p = matches[0];
+    }
+    return {
+      recordId: r.record_id,
+      date: date(f.date),
+      krIds,
+      author: person(f.author),
+      body: text(f.body),
+      reportedProgress: p,
+    };
+  });
+  const extractedAt = new Date().toISOString(),
+    graph = {
+      ...structure,
+      snapshot: {
+        source: source.url,
+        scope: "all_records",
+        extractedAt,
+        timezone: "Asia/Shanghai",
+        versions,
+      },
+    };
+  return {
+    graph,
+    logs,
+    raw,
+    ...(source.tables?.logs.fields.filledAt
+      ? { filledAtField: source.tables.logs.fields.filledAt }
+      : {}),
+    source: source.url,
+    extractedAt,
+    versions,
+    ...(catalog ? { catalog } : {}),
+  };
+}
+
+export function graphStructure(nodes: Record<string, Node>) {
+  for (const n of Object.values(nodes))
+    n.shared = n.type === "k" ? n.objectiveIds.length : 0;
   const visiting = new Set<string>(),
     visited = new Set<string>();
   function visit(id: string) {
@@ -508,63 +596,13 @@ export function normalize(
     };
     roots.push("unlinked-results");
   }
-  const logs: ProgressLog[] = raw.logs.map((r) => {
-    const f = r.fields,
-      krIds = refs(f.krIds);
-    if (krIds.some((id) => nodes[id]?.type !== "k"))
-      throw new Error("日志关联了不存在的 KR");
-    let p: number | undefined;
-    const t = text(f.reportedProgress);
-    if (t) {
-      const n = Number(t.replace("%", ""));
-      if (!Number.isFinite(n)) throw new Error("日志自报进度无效");
-      p =
-        source.tables.logs.progressUnit === "ratio" && !t.includes("%")
-          ? n * 100
-          : n;
-      if (p < 0 || p > 100) throw new Error("日志百分比不在 0—100 范围");
-    }
-    if (p === undefined && krIds.length === 1) {
-      const matches = [
-        ...text(f.body).matchAll(
-          /(?:进度|完成度|完成率)[：:\s]*(\d+(?:\.\d+)?)\s*%/g,
-        ),
-      ].map((m) => Number(m[1]));
-      if (matches.length === 1 && matches[0] <= 100) p = matches[0];
-    }
-    return {
-      recordId: r.record_id,
-      date: date(f.date),
-      krIds,
-      author: person(f.author),
-      body: text(f.body),
-      reportedProgress: p,
-    };
-  });
-  const extractedAt = new Date().toISOString(),
-    graph = {
-      nodes,
-      roots,
-      edgeCount: Object.values(nodes).reduce(
-        (s, n) => s + n.children.length,
-        roots.length,
-      ),
-      sharedCount: Object.values(nodes).filter((n) => n.shared > 1).length,
-      snapshot: {
-        source: source.url,
-        scope: "all_records",
-        extractedAt,
-        timezone: "Asia/Shanghai",
-        versions,
-      },
-    };
   return {
-    graph,
-    logs,
-    raw,
-    source: source.url,
-    extractedAt,
-    versions,
-    ...(catalog ? { catalog } : {}),
+    nodes,
+    roots,
+    edgeCount: Object.values(nodes).reduce(
+      (s, n) => s + n.children.length,
+      roots.length,
+    ),
+    sharedCount: Object.values(nodes).filter((n) => n.shared > 1).length,
   };
 }

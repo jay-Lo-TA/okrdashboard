@@ -1,6 +1,6 @@
 # Windows 部署说明
 
-本文最初为 OKR Dashboard V1 整理。2026-12-26 更新了对话首页的登录和验收说明。第 6 节仅保留旧版迁移记录。
+2026-12-27 更新至迁移 020。已有数据库先看第 7、8 节和[升级与恢复手册](DATABASE-RECOVERY.md)。第 6 节仅供旧版历史核对。
 
 本文按“在另一台 Windows 11 电脑上长期运行，局域网内其他电脑通过浏览器访问”编写。使用 Docker Desktop 的 WSL 2 后端和 **Linux 容器**，容器内运行 Web、Worker 和 PostgreSQL 18。Windows 不需要另装 Node.js、npm 或 PostgreSQL。
 
@@ -126,20 +126,21 @@ Invoke-RestMethod http://localhost:3100/api/health
 
 打开 `http://192.168.1.50:3100/admin`，使用刚设置的账号密码登录。正式安装没有默认管理员，也不会自动导入 DEMO 数据。
 
-首次配置顺序：
+### 首次配置和启用计划
 
-1. 数据源：填写飞书应用和 Base/Wiki，测试连接、选择表与字段，点击保存配置。
-2. 同步记录：手动拉取，确认成功后检查关系图。
-3. 在「AI 模型」中选择服务商、模型及 API key，保存后测试连接。为首页单独选定一个版本并点击「设为默认对话模型」。
-4. 系统指令：核对初版指令及输出结构，点击保存系统指令。
-5. 报告管理：生成草稿、预览、发布。发布后可在前台编辑例会重点。
-6. 在「成员管理」分配账号和初始密码。成员首次登录时须自行改密，然后进入对话首页。
+1. 管理员在「数据源」填写飞书「团队目标管理」的 Base 或 Wiki 链接和应用凭证，点「测试连接并读取表结构」，核对 O、KR、参与人、日志四张表的 ID、读取权限、关联及业务日期等[必填映射](../README.md#飞书接入)。
+2. 另映射日志的「首次有效填写时间（可选）」。用先建空行、首次录入非空正文、补选较早日期、再编辑正文核对实际原值、单位、时区及秒或更细精度。确认后续编辑不改变归期才勾选核实声明。**尚未核验真实字段。** 只有日期时保留按日报告和每日同步，先补充可信时间字段再启用周五统计。创建、最后修改、抓取和入库时刻均不能代替。
+3. 保存配置、手动拉取，在「同步记录」核对当前来源、版本、关系图和时间缺口。先停旧机 Worker 和重复的外部计划。在「报告管理 → 定时生成草稿」取消重复的按日计划并「保存定时设置」。旧按日近七天和周五统计独立运行。
+4. 在「AI 模型」保存、测试模型，首页另选「设为默认对话模型」。在「系统指令」核对输出并保存。在「同步记录 → 周五飞书采集 → 周报自动出稿」选择周报模型并核对本次绑定的已保存系统指令版本，检查积压的待生成周后点「绑定周报配置」。绑定后可自动处理这些记录。
+5. 在「同步记录」分别点「启用每日同步」和「启用周五采集」。核对来源相同、下次执行时间正确。北京时间每天 00:00 同步图，周五 07:00 独立重抓，统计上周五 07:00（含）至本周五 07:00（不含）的连续 168 小时。周末计入，截止整点归下一期。延迟或重试不移动边界。校验后自动出草稿，不自动发布。
+6. 在「任务工作台 → 待审阅」打开预览。仅修改每个 KR 的 AI 摘要、分析和有证据的会议重点。原文、填报人、时间、证据和填写率只读。点「保存草稿」后复查新版本和「查看修改」，再点「确认复核并发布」。已发布版的「修订报告」或重点栏「编辑」同样进入预览，保存后仍需再确认。
+7. 在「成员管理」分配账号和初始密码。成员首次登录改密后，在「进度日志 → 每周填写率」和首页核对同一周的数字和来源。
 
 从另一台电脑迁移通常不需要因 Windows 地址变化修改飞书回调 URL：本项目使用企业自建应用凭证直接读取 API。但新机器仍须能访问飞书，且应用对 Base 的授权必须有效。
 
 ## 5. 允许局域网访问与日常运行
 
-项目根目录的 `启动服务.bat` 用于本地测试环境（`npm run dev:local`），不是本节的 Docker 正式部署入口。正式部署使用下方的 Compose 启停命令；更新代码按第 8 节重新构建。
+项目根目录的 `启动服务.bat` 仅供本地调试。正式部署使用下方的 Compose 启停命令，更新代码按第 8 节重新构建。若通过第 8 节切换了项目，后续所有运维和备份命令都要在 `docker compose` 后加 `-p` 和实际生效的项目名，避免误启旧项目。
 
 如果 Windows 防火墙阻止访问，可在管理员 PowerShell 中添加仅限专用网络、同子网访问的规则：
 
@@ -168,9 +169,12 @@ docker compose up -d
 
 设置 Docker Desktop 登录时启动，Windows 接通电源时关闭自动睡眠。`restart: unless-stopped` 在 Docker 引擎启动后恢复服务；手动停止的服务需再执行启动命令。Docker Desktop 的登录启动不等于无人登录时可提供服务；若要求断电重启后无人值守运行，使用可自动启动的 Linux 虚拟机/服务器部署方案。
 
-## 6. 将 Mac 数据迁移到 Windows（旧版记录）
+## 6. 将 Mac 数据迁移到 Windows（旧版记录，当前版本禁用）
 
-> **对话首页版本请勿使用本节脚本。** 旧版逐表导出清单遗漏 `conversations`、`chat_messages`、`memories` 和 `chat_limits`，无法完整迁移。旧表结构也不能跨版本直接导入。本次只验证了临时 PGlite 旧库副本升级与恢复，未验证 Mac 到 Windows 的跨库迁移。下文为旧版操作记录。
+> **本版不要执行下方逐表脚本。** 它遗漏会话、消息、记忆、限流、业务明细、周证据、修订版本和两项调度。正式 PostgreSQL 18 用第 7 节完整备份。PGlite 仅演练了同引擎冷备恢复，未验证 Mac 到 Windows 跨库转换。
+
+<details>
+<summary>历史脚本，仅供早期版本核对</summary>
 
 迁移范围：数据源及字段映射、模型、系统指令的全部版本、快照、任务历史、报告、发布记录和人工修改日志。管理员账号保留，但登录会话不迁移。导入后定时生成暂时关闭，核对后自行启用。
 
@@ -241,68 +245,87 @@ docker compose exec -T db rm /tmp/windows-migration.sql
 
 确认切换后，停止 Mac 测试服务；Windows 按需重新启用定时生成。保留 Mac 原始数据作为切换前备份，迁移 SQL 和密钥文件移入受保护备份位置。
 
+</details>
+
 ## 7. 正式数据库备份和恢复
 
-备份至少包括：数据库备份文件、`.env`（特别是原 `APP_ENCRYPTION_KEY`）、对应版本源码。Docker 命名卷 `postgres_data` 保存实际数据库，容器重建不会删除它。不要执行 `docker compose down -v`，该命令会删除数据库卷。
+保留整个应用数据库、对应版本源码和镜像。把原 `APP_ENCRYPTION_KEY`、数据库凭证和站点配置另存到受保护的位置。备份含账号和私人数据，不要放入源码或镜像。不要执行 `docker compose down -v`。
 
-### 备份
+### 停写和备份
 
-在 Windows 项目目录执行。先在后台关闭定时任务并等待进行中任务完成，再备份；之后可按需恢复定时设置。
+先确认当前目录和 Compose 项目对应源库，记录 `app_state` 的图、报告指针、模型和计划绑定。暂停人工写入，在「同步记录」分别点「停用每日同步」「停用周五采集」，另关闭并保存旧「定时生成草稿」。等待排队和运行中的作业结束，检查待生成和中断记录，停下所有 Web 与 Worker。旧版仅处理已有项。按下列步骤备份，任何错误均须停止。
 
 ```powershell
-New-Item -ItemType Directory -Force backups | Out-Null
+$backup = Read-Host '输入已限制访问的备份目录绝对路径'
+if (-not (Test-Path -LiteralPath $backup -PathType Container)) { throw '备份目录不存在。' }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-docker compose exec -T db pg_dump -U okr -d okr -Fc -f /tmp/okr.dump
+$dump = Join-Path $backup "okr-$stamp.dump"
+if (Test-Path -LiteralPath $dump) { throw '备份文件已存在。' }
+docker compose stop web worker
+if ($LASTEXITCODE -ne 0) { throw '未停写，请检查服务。' }
+docker compose exec -T db pg_dump -U okr -d okr -Fc -f "/tmp/okr-$stamp.dump"
 if ($LASTEXITCODE -ne 0) { throw '备份失败。' }
-docker compose cp db:/tmp/okr.dump "backups/okr-$stamp.dump"
+docker compose cp "db:/tmp/okr-$stamp.dump" "$dump"
 if ($LASTEXITCODE -ne 0) { throw '备份复制失败。' }
-Copy-Item .env "backups/env-$stamp.txt"
-docker compose exec -T db rm /tmp/okr.dump
+docker compose exec -T db rm "/tmp/okr-$stamp.dump"
 ```
 
-采用容器内文件加 `docker compose cp`，避免旧 PowerShell 对二进制重定向的编码处理损坏备份。PowerShell 7.4 才更改原生命令二进制输出重定向行为，参见 [Microsoft 官方说明](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_Redirection)。备份目录含密钥，限制访问，并另存一份到受保护的其他设备。
+采用容器内文件和 `docker compose cp` 传输二进制备份。另存一份到受保护的其他设备。
 
-### 恢复
+### 恢复到独立空库
 
-以下操作会替换目标数据库内容，先备份当前库。将文件名替换为实际备份文件；恢复前保证 `.env` 使用备份对应的原主密钥。若当前服务已运行，先关闭定时并等待任务结束。
+保持同一 PowerShell 窗口，沿用备份文件路径 `$dump`。使用单独的验证环境、原主密钥与全新项目名，确认新卷与源卷不同，禁止以演练项目访问真实上游服务。先仅启动数据库。
 
 ```powershell
-docker compose stop web worker
-docker compose up -d db
-docker compose cp .\backups\okr-实际时间.dump db:/tmp/okr-restore.dump
+$target = 'okr-restore-' + [Guid]::NewGuid().ToString('N')
+docker compose -p $target up -d --wait db
+if ($LASTEXITCODE -ne 0) { throw '候选库未就绪。' }
+docker compose -p $target cp "$dump" db:/tmp/okr-restore.dump
 if ($LASTEXITCODE -ne 0) { throw '备份复制失败。' }
-docker compose exec -T db pg_restore -U okr -d okr --clean --if-exists --single-transaction --exit-on-error /tmp/okr-restore.dump
-if ($LASTEXITCODE -ne 0) { throw '恢复失败，保持业务服务停止并检查原因。' }
-docker compose exec -T db psql -U okr -d okr -v ON_ERROR_STOP=1 -c "UPDATE report_schedule SET config=jsonb_set(config,'{enabled}','false'::jsonb),next_run_at=NULL;"
-if ($LASTEXITCODE -ne 0) { throw '暂停定时任务失败。' }
-docker compose exec -T db rm /tmp/okr-restore.dump
-docker compose run --rm migrate
-if ($LASTEXITCODE -ne 0) { throw '迁移失败。' }
-docker compose up -d --force-recreate web worker
+docker compose -p $target exec -T db pg_restore -U okr -d okr --single-transaction --exit-on-error /tmp/okr-restore.dump
+if ($LASTEXITCODE -ne 0) { throw '恢复失败，保留现场并检查原因。' }
+docker compose -p $target exec -T db rm /tmp/okr-restore.dump
+docker compose -p $target exec -T db psql -U okr -d okr -v ON_ERROR_STOP=1 -c "SELECT name FROM schema_migrations ORDER BY name; SELECT snapshot_id, report_id FROM app_state;"
 ```
 
-恢复后检查健康接口、后台登录和原报告，核对完毕再启用定时生成。保留备份对应版本源码；数据库结构若有后续升级，不要随意降级镜像。
+比对原库迁移清单、表数据、指针和配置。演练期间不启动业务服务。恢复副本中可能保留到期任务，必须在启动 Worker 前处理。
 
-## 8. 更新应用
+## 8. 从 004 或 010 升级、切换与回退
 
-1. 暂停定时生成，等待运行中任务完成，执行第 7 节备份。
-2. 保留 `.env`、数据库卷和原 Compose 项目名，另存旧版源码。使用完整的新版源码树构建，确认原来的 `app/route.ts` 没有残留，否则它会与新版 `app/page.tsx` 占用同一路径。
-3. 按顺序执行，任何一步失败都停止下一步：
+1. 保留原库、原密钥和旧版代码。按第 7 节恢复一个全新候选项目，使用完整的新版源码树，避免残留的 `app/route.ts` 与 `app/page.tsx` 冲突。确保构建环境独立，`okr-dashboard:local` 不能覆盖其他项目正使用的镜像标签。
+2. 在上一节的 `$target` 执行迁移。核对 004 从 005、010 从 011 追加至 020。用下面的数据库命令进入候选库，依照[手册第 3 节](DATABASE-RECOVERY.md#3-增量迁移和两次回填)执行停用计划的 SQL，再用 `\q` 退出。
 
 ```powershell
-docker compose stop web worker
-docker compose build migrate
+docker compose -p $target build migrate
 if ($LASTEXITCODE -ne 0) { throw '构建失败。' }
-docker compose run --rm migrate
-if ($LASTEXITCODE -ne 0) { throw '数据库迁移失败。' }
-docker compose up -d --force-recreate web worker
-docker compose ps -a
-Invoke-RestMethod http://localhost:3100/api/health
+docker compose -p $target run --rm --no-deps -T migrate
+if ($LASTEXITCODE -ne 0) { throw '迁移失败。' }
+docker compose -p $target exec db psql -U okr -d okr -v ON_ERROR_STOP=1
 ```
 
-升级后按第 9 节检查身份和权限。若只有问答异常，保留新版登录和团队看板，避免把允许匿名访问的旧版网站重新开放。
+3. 迁移不会执行两次回填。先检查快照，以下示例把容器内连接仅传给本次命令。后续每批更换文件名，保存完整 JSONL。
 
-不要在 Windows 上执行 `npm run dev:local` 作为正式部署，也不要在有当前服务占用端口时运行默认浏览器测试。部署验收无需运行 `tests/`。
+```powershell
+docker compose -p $target run --rm --no-deps -T migrate sh -ec 'OKR_BACKFILL_DATABASE_URL=$DATABASE_URL npm run --silent backfill:snapshots -- --check --limit 100' |
+    Set-Content -Encoding UTF8 (Join-Path $backup "$target-snapshots-check-1.jsonl")
+if ($LASTEXITCODE -ne 0) { throw '回填检查失败，请查看逐项输出。' }
+```
+
+4. 照[手册第 3、4 节](DATABASE-RECOVERY.md#3-增量迁移和两次回填)先快照、再 `backfill:reports`，每阶段均分批 `--check`、`--apply`、重检，用各自的 `--after UUID` 接续。退出 0 也要逐项核对 `gap`。未解释的差异禁止切换。复核账号、密码、密钥、会话、记忆、旧引用、图、已发布版本及待复核草稿，核准积压任务。
+5. 仅在正式切换窗口使用最终停写后的最新副本。演练后若源库有写入，重新备份并复做。确认唯一生效的 Compose 项目名和卷，后续运维均要指定该项目。保持旧实例停止，先限制在维护范围内访问，启动 Web，确认权限、指针及队列后再启动 Worker。按第 4 节恢复计划。以下命令只用于已核准的正式目标，勿在演练副本启动。
+
+```powershell
+docker compose -p $target up -d --no-deps --force-recreate --wait web
+if ($LASTEXITCODE -ne 0) { throw 'Web 未就绪。' }
+Invoke-RestMethod http://localhost:3100/api/health
+# 完成维护检查并确认队列后再执行
+docker compose -p $target up -d --no-deps --force-recreate worker
+docker compose -p $target ps -a
+```
+
+6. 若需回退，先再次停写、停计划，完整备份切换后的新数据。只回退关系图时，在同一升级库上给 Web 和 Worker 共用的 `.env` 设置 `OKR_GRAPH_READ=legacy`，按上一步重建进程。核对原始快照完整、新同步及发布仍在、待复核稿不可公开。修复后移除变量，再次重建并核对。此开关不改变报告、证据或权限。其他故障见[回退手册](DATABASE-RECOVERY.md#5-回退时保留新写入)。不能用旧备份直接覆盖有效写入或上线旧版匿名服务。
+
+不要在 Windows 上执行 `npm run dev:local` 作为正式部署，也不要对当前服务运行自动回归。
 
 ## 9. 故障排查与验收
 
@@ -325,12 +348,11 @@ Invoke-RestMethod http://localhost:3100/api/health
 - [ ] 成员使用分配的账号完成改密、提问、追问和来源跳转。换号后无法打开前一账号的会话和记忆。
 - [ ] 管理员使用正式密码，数据源、字段映射和系统指令刷新后保留。
 - [ ] 飞书同步成功；部门、周期名称正确，进度显示三位小数。
-- [ ] 真实模型生成草稿成功，预览后发布，团队看板更新。
-- [ ] 前台例会重点编辑确认成功，数据库保留修改记录。
+- [ ] 真实字段可证明首次有效填写。每日和周五来源一致，旧定时不会重复出稿，周五截止整点只计入下一期。
+- [ ] 真实模型生成一份周草稿，管理员修改 KR 摘要、分析和会议重点后保存，成员仍只能看到原发布版。
+- [ ] 管理员预览并确认发布后，团队页面、导出、首页回答和来源同版，飞书原文、时间和统计不变。
 - [ ] Web/Worker 重启后配置和已发布报告仍在。
 - [ ] Windows 重启并启动 Docker 后服务恢复；明确是否需要人工登录。
 - [ ] 已做数据库和主密钥备份，并在隔离环境演练恢复。
 
-本次已检查 Compose YAML 结构、端口默认值及构建排除项；文档中的 Mac 导出 SQL 已在临时 PGlite 数据库中验证外键、中文/引号/换行、JSON 数据保留、非空目标拒绝和未完成任务拒绝。没有对当前业务数据库执行导入或迁移。
-
-Windows PowerShell 命令、Docker 镜像构建及 PostgreSQL 18 实际导入尚未在目标机器执行。真实飞书同步、模型调用和 Windows 防火墙/重启行为，也需要在目标 Windows 机器上完成以上验收。
+本次在 macOS 新建隔离 PostgreSQL 18.7 和 PGlite，使用合成数据完成同引擎冷备、恢复、回填、读图切回和重启，详见[验证记录](../VERIFICATION.md)。没有操作正在使用的库或部署。Windows PowerShell、Docker 镜像及容器内逻辑备份恢复、真实飞书和模型、防火墙与重启尚待目标环境验收。
