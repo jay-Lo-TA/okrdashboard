@@ -344,6 +344,11 @@ test("成员无预警原文，切号清空，快查与深度追问", async ({ pa
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(log).toHaveCount(0);
     await expect(page.locator(".chat-sidebar")).toContainText("管理员");
+    // The role is server-rendered. Wait for the history session check
+    // before the next iteration changes the cookie and navigates again.
+    await expect(
+      page.getByRole("navigation", { name: "历史对话" }),
+    ).toBeVisible();
   }
 });
 

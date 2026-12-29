@@ -37,6 +37,67 @@ const relative =
   /^(?:那(?:么)?|再看|换成|改成)?(?:[本这上那下]一?个?|前一)(?:周|期|星期)(?:的)?(?:情况|怎样|怎么样|如何)?(?:呢|吗)?[?。!]*$/;
 const polite =
   /^(?:请问|请|麻烦|重新查|帮我|给我|我想(?:知道|了解|看|查)|想知道|告诉我|查询|查看|查查|看看|看下|查一下|看一下|统计一下|总结一下|查|看|那么|那|再|一下|[，,])+/;
+// Plain text can be an old client's pasted excerpt. Recognize only bounded
+// presentation preferences independently of business access.
+export const styleInstruction =
+  /^(?:请|我希望|我喜欢|偏好)?(?:用|使用|以)?(?:简短|简洁|简明|精简|中文|英文|分点|分条|条列|列表|表格|要点|短句|先列风险|先说结论|先给结论|再列成果|再给细节|按目标分组|的|、|,)+(?:回答|回复|说明|表达|展示|总结)?[。!]?$/;
+
+// Only compare content that could be evidence. An explicit quotation
+// retains its original delimiters, even when it names a metric or format.
+export function requestParts(content: string) {
+  const text = content.normalize("NFKC");
+  if (
+    /[“”‘’"'「」『』《》`>]|引用|复述|摘录|转述|复制|原话|上次|前面|刚才|记忆|上文/.test(
+      text,
+    )
+  )
+    return { material: content };
+  const material = text
+    .replace(/[^,;。!?\n]+/gu, (clause) =>
+      styleInstruction.test(clause.replace(/\s/g, "")) ? "" : clause,
+    )
+    .replace(/^[,;。!?\s]+|[,;。!?\s]+$/gu, "");
+  const q = material.replace(/\s/g, "");
+  if (!asksRate(q) && !/填报统计|应填数量/.test(q)) {
+    // A self-contained drafting instruction contains only an action and a
+    // generic task, not an arbitrary subject, source or user-provided value.
+    const task = q
+      .replace(polite, "")
+      .replace(
+        /^(?:制定|规划|设计|安排|准备|做|列|生成|拟|写|给)(?:一?[个份张])?/,
+        "",
+      );
+    const generic =
+      /^(?:阅读|读书|学习|旅行|出行|健身|备考|跑步|训练)(?:计划|日程|攻略|行程|训练|课程|方案)$/;
+    return { material: task !== q && generic.test(task) ? "" : material };
+  }
+
+  // Parse the whole request. An unrecognised qualifier, a literal result,
+  // or additional prose must still be checked against the original records.
+  const request = q
+    .replace(polite, "")
+    .replace(/^(?:展示|列出|统计|汇总|计算|快查|快速查询|查下|查一查)/, "");
+  const period =
+    /^(?:[本这上]一?个?(?:自然)?(?:周|星期|统计期|期)|最新的?(?:一)?期|最近一期|(?:过去|最?近)[一二两三四五六七八九十0-9]+个?(?:周|期)|当前(?:已发布)?报告)/;
+  const fields = request
+    .replace(period, "")
+    .replace(/^(?:的|全员|团队|整体|公司|每周|按周)*/, "")
+    .replace(/(?:是多少|多少|怎么样|如何|呢|吗)$/, "")
+    .split(/(?:以及|还有|并列出|和|与|及|、|,)/);
+  const metricsOnly = fields.every(
+    (field) =>
+      /^(?:(?:进度)?日志(?:原文|正文|明细)?|原文|正文|填报统计|已填\/应填|(?:应填|已填|未填)数量|(?:填报|填写|提交|上报)的?(?:时间|日期|人|内容|明细|记录))$/.test(
+        field,
+      ) ||
+      /^(?:(?:进度)?日志的?)?(?:填报|填写|提交|填写完成)(?:率|比例|占比|百分比)$/.test(
+        field,
+      ),
+  );
+  if (!metricsOnly) return { material };
+  const fresh = period.test(request) && !/^(?:那|再)|呢$/.test(q);
+  return { material: "", rate: fresh ? q : undefined };
+}
+
 export function weeklyFollow(q: string) {
   return relative.test(q) || relative.test(q.replace(polite, ""));
 }
@@ -88,6 +149,7 @@ export function asksDetails(q: string) {
 export function scopeHint(q: string) {
   const base = q
     .replace(polite, "")
+    .replace(/^(?:按(?:照)?我的偏好)?列出/, "")
     .replace(/^(?:按日(?!志)|自然日|自定义)/, "");
   const period =
     /(?:当前|最新)?(?:已发布)?(?:的)?报告|(?:最新|最近)一期|(?:最?近|过去)[七7]天|[本这上那]一?个?(?:自然)?(?:周|星期|统计期)|[本这上那该]期/;

@@ -78,8 +78,8 @@ test("D04 · 010 副本只检查、提交后中断、按游标续跑与重头执
       chat_policy_trials: null,
       chat_policy_preview: null,
     },
-    chat_messages: { week_context: null, chat_route: null },
-    memories: { direct_input: false },
+    chat_messages: { week_context: null, chat_route: null, reuse_scope: null },
+    memories: { direct_input: false, reuse_scope: null },
   })) {
     for (const row of before[legacy.indexOf(table)])
       Object.assign((row as { to_jsonb: object }).to_jsonb, defaults);

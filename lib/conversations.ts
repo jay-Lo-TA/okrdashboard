@@ -3,6 +3,7 @@ import { z } from "zod";
 import { verifyAgentSources, type AgentReference } from "./agent-evidence";
 import { riskPlan, type RiskContext, type RiskDisplay } from "./agent-risk";
 import { HttpError } from "./auth";
+import type { ReuseScope } from "./chat-history";
 import type { ChatCategories } from "./chat-policy";
 import { mixed, notice } from "./chat-access";
 import { blockedQuestion, blockedReply, privateRequest } from "./chat-input";
@@ -116,12 +117,14 @@ export async function getConversation(
       messages: (ChatMessage & {
         weekContext?: WeekContext;
         riskRefs?: AgentReference[];
+        dependencies?: ChatSource[];
       })[];
     }
   >(
     `SELECT c.id,c.title,c.updated_at AS "updatedAt",
        jsonb_agg(jsonb_build_object('id',m.id,'role',m.role,'content',m.content,
          'requestId',m.request_id,'status',m.status,'attempt',m.attempt,'sources',m.sources)
+         || CASE WHEN m.reuse_scope IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('dependencies',m.reuse_scope->'sources') END
          || CASE WHEN i.answer_id IS NULL THEN '{}'::jsonb ELSE '{"noMemory":true}'::jsonb END
          || CASE WHEN r.answer_id IS NULL THEN '{}'::jsonb ELSE
            jsonb_build_object('riskRefs',r.context->'refs','agent',r.display) END
@@ -150,6 +153,7 @@ export async function getConversation(
   };
   const verified = new Map<string, boolean>();
   for (const [index, answer] of conversation.messages.entries()) {
+    delete answer.dependencies;
     if (answer.noMemory) conversation.messages[index - 1].noMemory = true;
     const refs = answer.riskRefs;
     if (!refs) continue;
@@ -222,13 +226,13 @@ export function expiredReportSource(
 }
 
 async function checkSources(
-  messages: ChatMessage[],
+  messages: (ChatMessage & { dependencies?: ChatSource[] })[],
   now: Date,
   replay: boolean,
 ) {
   const reports = new Set<string>();
-  for (const { sources } of messages)
-    for (const source of sources)
+  for (const { sources, dependencies = [] } of messages)
+    for (const source of [...sources, ...dependencies])
       if (source.type !== "graph") reports.add(source.versionId);
   if (!reports.size) return;
   const visible = replay
@@ -242,7 +246,10 @@ async function checkSources(
         return querySourceReports(c, [...reports], now);
       });
   for (const message of messages) {
-    const expired = expiredReportSource(message.sources, visible);
+    const expired = expiredReportSource(
+      [...message.sources, ...(message.dependencies ?? [])],
+      visible,
+    );
     // A merged answer cannot be safely split by source. Redact only the
     // replay, retaining its position and server-side pins for follow-ups.
     if (expired && expired.type !== "graph") {
@@ -313,10 +320,11 @@ export async function startQuestion(
         fingerprint: string | null;
         savedReply: string | null;
         protectedTurn: boolean;
+        priorScope: ReuseScope | null;
       }
     >(
       `SELECT q.conversation_id AS "conversationId",q.id AS "questionId",q.content,
-         a.id AS "answerId",a.status,a.attempt,r.context AS risk,i.fingerprint,
+         q.reuse_scope AS "priorScope",a.id AS "answerId",a.status,a.attempt,r.context AS risk,i.fingerprint,
          CASE WHEN i.answer_id IS NOT NULL THEN a.content END AS "savedReply",
          EXISTS (SELECT 1 FROM chat_messages m JOIN chat_risk_turns t ON t.answer_id=m.id
                  WHERE m.conversation_id=q.conversation_id AND m.account_id=q.account_id) AS "protectedTurn"
@@ -502,6 +510,8 @@ export async function startQuestion(
       attempt: 1,
       status,
       blocked,
+      priorScope: undefined,
+      fingerprint: null,
       protectedTurn: !!previous,
       savedReply: blocked ? blockedReply : null,
       withheld,
@@ -515,6 +525,7 @@ export async function acceptQuestion(
   accountId: string,
   turn: AnswerAttempt & { questionId: string; content: string },
   signal: AbortSignal,
+  scope: ReuseScope,
 ) {
   return transaction(async (c) => {
     const { conversationId, questionId, answerId, attempt, content } = turn;
@@ -532,14 +543,20 @@ export async function acceptQuestion(
     );
     if (!accepted.rowCount) return false;
     signal.throwIfAborted();
-    await c.query("UPDATE chat_messages SET content=$2 WHERE id=$1", [
-      questionId,
-      content,
-    ]);
+    await c.query(
+      "UPDATE chat_messages SET content=$2,reuse_scope=$3 WHERE id=$1",
+      [questionId, content, scope],
+    );
     await c.query(
       `UPDATE conversations SET title=$2 WHERE id=$1 AND title='新对话'
       AND (SELECT id FROM chat_messages WHERE conversation_id=$1 ORDER BY position LIMIT 1)=$3`,
-      [conversationId, Array.from(content).slice(0, 30).join(""), questionId],
+      [
+        conversationId,
+        scope.sources.length || scope.pins.length || scope.unknown
+          ? "引用对话"
+          : Array.from(content).slice(0, 30).join(""),
+        questionId,
+      ],
     );
     signal.throwIfAborted();
     return true;
@@ -557,6 +574,7 @@ export async function finishAnswer(
         weekContext?: WeekContext;
         blocked?: boolean;
         route?: "ordinary" | "business";
+        reuse?: ReuseScope;
       }
     | { status: "failed" | "stopped"; content?: string }
   ) & { context?: RiskContext; agent?: RiskDisplay },
@@ -570,7 +588,7 @@ export async function finishAnswer(
     const sources = result.status === "completed" ? (result.sources ?? []) : [];
     const blocked = result.status === "completed" ? result.blocked : undefined;
     const updated = await c.query(
-      `UPDATE chat_messages SET status=$5,content=$6,sources=$7,week_context=$8,chat_route=$10
+      `UPDATE chat_messages SET status=$5,content=$6,sources=$7,week_context=$8,chat_route=$10,reuse_scope=$11
        WHERE account_id=$1 AND conversation_id=$2 AND id=$3 AND attempt=$4
          AND role='assistant' AND status='pending'
          AND ($5<>'completed' OR $9::boolean = EXISTS (SELECT 1 FROM chat_input_checks WHERE answer_id=$3))`,
@@ -584,6 +602,7 @@ export async function finishAnswer(
         result.status === "completed" ? (result.weekContext ?? null) : null,
         !!blocked,
         result.status === "completed" ? (result.route ?? null) : null,
+        result.status === "completed" ? (result.reuse ?? null) : null,
       ],
     );
     if (!updated.rowCount) return false;
