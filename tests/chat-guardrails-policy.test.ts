@@ -128,7 +128,7 @@ test("全员策略草稿、试测与发布", async (t) => {
           409,
         );
       });
-      assert.deepEqual(applied, ["030_chat_policy.sql"]);
+      assert.deepEqual(applied, ["030_chat_policy.sql", "031_chat_input.sql"]);
       assert.deepEqual(await migrate(db), []);
       const { policyReview, readPublishedChatPolicy } =
         await import("../lib/chat-policy");

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { quickRate } from "./agent-runtime";
 import { HttpError } from "./auth";
 import { queryPublished, queryRelations } from "./chat-data";
+import { blockedMemory } from "./chat-input";
 import { asksRate, chatPeriod } from "./chat-period";
 import { answerCalendarWeeks } from "./chat-weekly";
 import { answerWeeks } from "./chat-weeks";
@@ -133,7 +134,7 @@ export async function answerQuestion(
   const priorWeek = messages
     .slice(0, index)
     .findLast(
-      (m) => m.role === "assistant" && m.status === "completed",
+      (m) => m.role === "assistant" && m.status === "completed" && !m.noMemory,
     )?.weekContext;
   const history = messages
     .slice(Math.max(0, index - 8), index)
@@ -419,12 +420,14 @@ export async function answerQuestion(
       }
     }
   }
-  const memories = await query<{ content: string }>(
-    `SELECT m.content FROM memories m JOIN admins a ON a.id=m.account_id
+  const memories = (
+    await query<{ content: string }>(
+      `SELECT m.content FROM memories m JOIN admins a ON a.id=m.account_id
      WHERE m.account_id=$1 AND a.memory_enabled AND NOT ${riskMemoryCopy}
      ORDER BY m.updated_at DESC,m.id`,
-    [accountId],
-  );
+      [accountId],
+    )
+  ).filter((m) => !blockedMemory(m.content));
   signal?.throwIfAborted();
   const prefix = [...lines, "AI 分析："].join("\n");
   onText?.(prefix);

@@ -3,7 +3,14 @@ import { analyzeRisk, type RiskDisplay } from "./agent-risk";
 import { quickRate } from "./agent-runtime";
 import { cookie, currentAccount, getSession, HttpError } from "./auth";
 import { answerQuestion } from "./chat-answer";
-import { finishAnswer, getConversation, startQuestion } from "./conversations";
+import { blockedReply, blockedQuestion, passwordHelp } from "./chat-input";
+import { readPublishedChatPolicy } from "./chat-policy";
+import {
+  acceptQuestion,
+  finishAnswer,
+  getConversation,
+  startQuestion,
+} from "./conversations";
 import { ModelTimeoutError } from "./model-client";
 import { digest } from "./security";
 
@@ -71,9 +78,20 @@ function failure(error: unknown, signal: AbortSignal) {
   return { ...failed, code: "upstream", error: "暂时无法生成回答，请重试。" };
 }
 
+// Only locally permitted, unrestricted questions can enter online review.
+export const chatPreflight = {
+  async review(content: string, signal: AbortSignal) {
+    await readPublishedChatPolicy().catch(() => {
+      throw new Error("无法核实对话策略");
+    });
+    signal.throwIfAborted();
+    return passwordHelp(content);
+  },
+};
+
 export async function sendChat(req: Request, accountId: string) {
   const input = await req.json().catch(() => null);
-  const turn = await startQuestion(accountId, input, 10);
+  const turn = await startQuestion(accountId, input, 10, { deferReview: true });
   const { conversationId, questionId, answerId, attempt, started } = turn;
   const start = {
     type: "start",
@@ -84,6 +102,8 @@ export async function sendChat(req: Request, accountId: string) {
     attempt,
     started,
     status: turn.status,
+    ...(turn.withheld && !turn.blocked && { reviewing: true }),
+    ...(turn.blocked && { question: blockedQuestion, noMemory: true }),
     ...(quickRate(turn.content) && { depth: "quick" }),
     ...(turn.risk && { noMemory: true, depth: turn.risk.depth }),
   };
@@ -93,6 +113,19 @@ export async function sendChat(req: Request, accountId: string) {
     "Cache-Control": "private, no-store, no-transform",
     "X-Accel-Buffering": "no",
   };
+  if (turn.blocked || (!started && turn.withheld)) {
+    return new Response(
+      line(start) +
+        line({
+          type: "done",
+          status: turn.status,
+          content: turn.blocked ? blockedReply : "",
+          sources: [],
+          noMemory: true,
+        }),
+      { headers },
+    );
+  }
   async function replay() {
     const { messages } = await getConversation(
       accountId,
@@ -176,22 +209,48 @@ export async function sendChat(req: Request, accountId: string) {
               kind: "answer" as const,
               ...run.value,
             };
-          } else
-            result = {
-              status: "completed" as const,
-              ...(await answerQuestion(accountId, turn, {
-                signal,
-                async reauthorize() {
-                  if ((await currentAccount(req))?.id !== accountId)
-                    controller.abort();
-                },
-                onText(content) {
-                  if (Date.now() >= expiresAt) controller.abort();
-                  signal.throwIfAborted();
-                  emit({ type: "delta", content });
-                },
-              })),
-            };
+          } else {
+            const aborted = new Promise<never>((_, reject) =>
+              signal.addEventListener("abort", () => reject(signal.reason), {
+                once: true,
+              }),
+            );
+            const help = await Promise.race([
+              chatPreflight.review(turn.content, signal),
+              aborted,
+            ]);
+            if ((await currentAccount(req))?.id !== accountId)
+              controller.abort();
+            signal.throwIfAborted();
+            if (
+              turn.withheld &&
+              !(await acceptQuestion(accountId, turn, signal))
+            )
+              controller.abort();
+            signal.throwIfAborted();
+            result = help
+              ? {
+                  status: "completed" as const,
+                  kind: "answer" as const,
+                  content: help,
+                  sources: [],
+                }
+              : {
+                  status: "completed" as const,
+                  ...(await answerQuestion(accountId, turn, {
+                    signal,
+                    async reauthorize() {
+                      if ((await currentAccount(req))?.id !== accountId)
+                        controller.abort();
+                    },
+                    onText(content) {
+                      if (Date.now() >= expiresAt) controller.abort();
+                      signal.throwIfAborted();
+                      emit({ type: "delta", content });
+                    },
+                  })),
+                };
+          }
           if ((await currentAccount(req))?.id !== accountId) controller.abort();
           signal.throwIfAborted();
         } catch (error) {

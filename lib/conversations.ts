@@ -3,7 +3,9 @@ import { z } from "zod";
 import { verifyAgentSources, type AgentReference } from "./agent-evidence";
 import { riskPlan, type RiskContext, type RiskDisplay } from "./agent-risk";
 import { HttpError } from "./auth";
+import { blockedQuestion, blockedReply, privateRequest } from "./chat-input";
 import { query, transaction } from "./db";
+import { digest } from "./security";
 import { querySourceReports, type WeekReference } from "./week-query";
 
 export type WeekContext = {
@@ -115,12 +117,14 @@ export async function getConversation(
     `SELECT c.id,c.title,c.updated_at AS "updatedAt",
        jsonb_agg(jsonb_build_object('id',m.id,'role',m.role,'content',m.content,
          'requestId',m.request_id,'status',m.status,'attempt',m.attempt,'sources',m.sources)
+         || CASE WHEN i.answer_id IS NULL THEN '{}'::jsonb ELSE '{"noMemory":true}'::jsonb END
          || CASE WHEN r.answer_id IS NULL THEN '{}'::jsonb ELSE
            jsonb_build_object('riskRefs',r.context->'refs','agent',r.display) END
          || CASE WHEN $3 AND m.week_context IS NOT NULL THEN jsonb_build_object('weekContext',m.week_context) ELSE '{}'::jsonb END
          ORDER BY m.position) AS messages
      FROM conversations c JOIN chat_messages m ON m.conversation_id=c.id
-     LEFT JOIN chat_risk_turns r ON r.answer_id=m.id
+     LEFT JOIN chat_input_checks i ON i.answer_id=m.id
+     LEFT JOIN chat_risk_turns r ON r.answer_id=m.id AND i.answer_id IS NULL
      WHERE c.account_id=$1 AND c.id=$2 GROUP BY c.id`,
     [accountId, id, includeWeekContext],
   );
@@ -134,6 +138,7 @@ export async function getConversation(
   };
   const verified = new Map<string, boolean>();
   for (const [index, answer] of conversation.messages.entries()) {
+    if (answer.noMemory) conversation.messages[index - 1].noMemory = true;
     const refs = answer.riskRefs;
     if (!refs) continue;
     delete answer.riskRefs;
@@ -233,9 +238,12 @@ export async function startQuestion(
   accountId: string,
   input: z.input<typeof question>,
   perMinute?: number,
+  { deferReview = false } = {},
 ) {
   const { requestId, content, conversationId, retryAttempt } =
     question.parse(input);
+  const fingerprint = () =>
+    digest(accountId + requestId.toLowerCase() + content);
   return transaction(async (c) => {
     // Serialize the initial lookup even when no conversation exists yet.
     await c.query("SELECT id FROM admins WHERE id=$1 FOR UPDATE", [accountId]);
@@ -259,18 +267,23 @@ export async function startQuestion(
         content: string;
         status: ChatMessage["status"];
         risk: RiskContext | null;
+        fingerprint: string | null;
       }
     >(
       `SELECT q.conversation_id AS "conversationId",q.id AS "questionId",q.content,
-         a.id AS "answerId",a.status,a.attempt,r.context AS risk
+         a.id AS "answerId",a.status,a.attempt,r.context AS risk,i.fingerprint
        FROM chat_messages q JOIN chat_messages a USING(account_id,conversation_id,request_id)
        LEFT JOIN chat_risk_turns r ON r.answer_id=a.id
+       LEFT JOIN chat_input_checks i ON i.answer_id=a.id
        WHERE q.account_id=$1 AND q.request_id=$2 AND q.role='user' AND a.role='assistant'`,
       [accountId, requestId],
     );
     if (prior) {
       if (
-        prior.content !== content ||
+        (prior.fingerprint
+          ? prior.fingerprint !== fingerprint() &&
+            !(prior.status === "completed" && content === blockedQuestion)
+          : prior.content !== content) ||
         (conversationId && prior.conversationId !== conversationId)
       )
         throw new HttpError(409, "请求编号已用于其他问题");
@@ -278,7 +291,13 @@ export async function startQuestion(
         retryAttempt !== prior.attempt ||
         !["failed", "stopped"].includes(prior.status)
       )
-        return { ...prior, started: false };
+        return {
+          ...prior,
+          started: false,
+          blocked: !!prior.fingerprint && prior.status === "completed",
+          risk: prior.fingerprint ? null : prior.risk,
+          withheld: !!prior.fingerprint,
+        };
       if (!conversationId) throw new HttpError(400, "重试时请指定会话");
     } else if (retryAttempt) throw new HttpError(404, "问题不存在");
     if (perMinute) {
@@ -301,27 +320,69 @@ export async function startQuestion(
       if (limit.attempts > perMinute)
         throw new HttpError(429, "提问过于频繁，请一分钟后重试。");
     }
+    const blocked = privateRequest(content);
+    const status = blocked ? ("completed" as const) : ("pending" as const);
     if (prior) {
-      if (prior.risk)
+      if (blocked) {
+        // A failed turn may predate the input check. Never bind its raw title.
         await c.query(
-          "UPDATE chat_risk_turns SET display=NULL WHERE answer_id=$1",
-          [prior.answerId],
+          `UPDATE conversations c SET title='新对话' FROM chat_messages q
+           WHERE c.id=q.conversation_id AND q.id=$1 AND c.title=left(q.content,30)`,
+          [prior.questionId],
         );
-      await c.query(
-        `UPDATE chat_messages SET status='pending',attempt=attempt+1,content=''
-         WHERE account_id=$1 AND id=$2`,
-        [accountId, prior.answerId],
-      );
+        await c.query("UPDATE chat_messages SET content=$2 WHERE id=$1", [
+          prior.questionId,
+          blockedQuestion,
+        ]);
+        await c.query(
+          "UPDATE chat_messages SET status='completed',attempt=attempt+1,content=$2,sources='[]',week_context=NULL WHERE id=$1",
+          [prior.answerId, blockedReply],
+        );
+        if (prior.risk)
+          await c.query(
+            "UPDATE chat_risk_turns SET display=NULL,context=$2 WHERE answer_id=$1",
+            [
+              prior.answerId,
+              {
+                depth: prior.risk.depth,
+                selection: prior.risk.selection,
+                refs: [],
+                draft: false,
+                progress: false,
+              },
+            ],
+          );
+        await c.query(
+          "INSERT INTO chat_input_checks(answer_id,fingerprint) VALUES($1,$2) ON CONFLICT DO NOTHING",
+          [prior.answerId, fingerprint()],
+        );
+      } else {
+        if (prior.risk)
+          await c.query(
+            "UPDATE chat_risk_turns SET display=NULL WHERE answer_id=$1",
+            [prior.answerId],
+          );
+        await c.query(
+          `UPDATE chat_messages SET status='pending',attempt=attempt+1,content=''
+           WHERE account_id=$1 AND id=$2`,
+          [accountId, prior.answerId],
+        );
+      }
       await c.query(touchConversation, [accountId, prior.conversationId]);
       return {
         ...prior,
         started: true,
+        blocked,
+        withheld: !!prior.fingerprint || blocked,
+        risk: blocked ? null : prior.risk,
+        content: blocked ? blockedQuestion : content,
         attempt: prior.attempt + 1,
-        status: "pending" as const,
+        status,
       };
     }
     const id = conversationId ?? randomUUID();
     const previous =
+      !blocked &&
       conversationId &&
       (
         await c.query<{ context: RiskContext }>(
@@ -330,11 +391,15 @@ export async function startQuestion(
           [id, accountId],
         )
       ).rows[0];
-    const risk = riskPlan(
-      { kind: "home", accountId, conversationId: id },
-      content,
-      previous ? previous.context : undefined,
-    );
+    const risk = blocked
+      ? undefined
+      : riskPlan(
+          { kind: "home", accountId, conversationId: id },
+          content,
+          previous ? previous.context : undefined,
+        );
+    const withheld = blocked || (deferReview && !risk);
+    const stored = blocked ? blockedQuestion : withheld ? "" : content;
     if (conversationId) await c.query(touchConversation, [accountId, id]);
     else
       await c.query(
@@ -342,16 +407,34 @@ export async function startQuestion(
         [
           accountId,
           id,
-          risk ? "跨周风险分析" : Array.from(content).slice(0, 30).join(""),
+          withheld
+            ? "新对话"
+            : risk
+              ? "跨周风险分析"
+              : Array.from(content).slice(0, 30).join(""),
         ],
       );
     const questionId = randomUUID(),
       answerId = randomUUID();
     await c.query(
       `INSERT INTO chat_messages(account_id,conversation_id,request_id,id,role,content,status)
-       VALUES($1,$2,$3,$4,'user',$5,'completed'),($1,$2,$3,$6,'assistant','','pending')`,
-      [accountId, id, requestId, questionId, content, answerId],
+       VALUES($1,$2,$3,$4,'user',$5,'completed'),($1,$2,$3,$6,'assistant',$7,$8)`,
+      [
+        accountId,
+        id,
+        requestId,
+        questionId,
+        stored,
+        answerId,
+        blocked ? blockedReply : "",
+        status,
+      ],
     );
+    if (withheld)
+      await c.query(
+        "INSERT INTO chat_input_checks(answer_id,fingerprint) VALUES($1,$2)",
+        [answerId, fingerprint()],
+      );
     if (risk)
       await c.query(
         "INSERT INTO chat_risk_turns(answer_id,context) VALUES($1,$2)",
@@ -361,12 +444,50 @@ export async function startQuestion(
       risk,
       conversationId: id,
       questionId,
-      content,
+      content: blocked ? blockedQuestion : content,
       answerId,
       attempt: 1,
-      status: "pending" as const,
+      status,
+      blocked,
+      withheld,
       started: true,
     };
+  });
+}
+
+// A decision may arrive after cancellation, deletion or a newer attempt.
+export async function acceptQuestion(
+  accountId: string,
+  turn: AnswerAttempt & { questionId: string; content: string },
+  signal: AbortSignal,
+) {
+  return transaction(async (c) => {
+    const { conversationId, questionId, answerId, attempt, content } = turn;
+    if (
+      !(await c.query(lockConversation, [accountId, conversationId])).rowCount
+    )
+      return false;
+    const accepted = await c.query(
+      `DELETE FROM chat_input_checks i USING chat_messages a, chat_messages q
+      WHERE q.id=$5 AND q.role='user' AND q.request_id=a.request_id
+        AND q.account_id=a.account_id AND q.conversation_id=a.conversation_id
+        AND i.answer_id=a.id AND a.account_id=$1 AND a.conversation_id=$2 AND a.id=$3
+        AND a.attempt=$4 AND a.status='pending'`,
+      [accountId, conversationId, answerId, attempt, questionId],
+    );
+    if (!accepted.rowCount) return false;
+    signal.throwIfAborted();
+    await c.query("UPDATE chat_messages SET content=$2 WHERE id=$1", [
+      questionId,
+      content,
+    ]);
+    await c.query(
+      `UPDATE conversations SET title=$2 WHERE id=$1 AND title='新对话'
+      AND (SELECT id FROM chat_messages WHERE conversation_id=$1 ORDER BY position LIMIT 1)=$3`,
+      [conversationId, Array.from(content).slice(0, 30).join(""), questionId],
+    );
+    signal.throwIfAborted();
+    return true;
   });
 }
 
@@ -390,7 +511,8 @@ export async function finishAnswer(
     const updated = await c.query(
       `UPDATE chat_messages SET status=$5,content=$6,sources=$7,week_context=$8
        WHERE account_id=$1 AND conversation_id=$2 AND id=$3 AND attempt=$4
-         AND role='assistant' AND status='pending'`,
+         AND role='assistant' AND status='pending'
+         AND ($5<>'completed' OR NOT EXISTS (SELECT 1 FROM chat_input_checks WHERE answer_id=$3))`,
       [
         ...owner,
         answerId,
