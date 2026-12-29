@@ -85,10 +85,11 @@ export async function readPublishedSupplements(
   db: Connection,
   ref: WeekReference,
   now = new Date(),
+  calendar?: Awaited<ReturnType<typeof readWeekCalendar>>,
 ) {
-  const sourceKey = await currentWeekSource(db);
+  const sourceKey = calendar?.sourceKey ?? (await currentWeekSource(db));
   if (!sourceKey) return null;
-  const period = (await readWeekCalendar(db, sourceKey)).byCutoff(
+  const period = (calendar ?? (await readWeekCalendar(db, sourceKey))).byCutoff(
     ref.cutoffDate,
   );
   if (!period || Date.parse(period.end) > +now) return null;

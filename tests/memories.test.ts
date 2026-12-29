@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -18,6 +19,7 @@ test("仅显式保存本人记忆，开关和删除跨重启生效，偏好不�
   process.env.OKR_PGLITE = "1";
   const address = server.getServerConn();
   process.env.DATABASE_URL = `postgres://postgres:postgres@${address}/postgres`;
+  syntheticQueries(t);
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   const origin = (process.env.APP_ORIGIN = "http://localhost:3000");
   const { pool, query } = await import("../lib/db");
@@ -87,6 +89,7 @@ test("仅显式保存本人记忆，开关和删除跨重启生效，偏好不�
     });
     const requests: RequestInit[] = [];
     const result = await answerQuestion(id, question, {
+      token: id,
       transport: async (_url, init) => {
         requests.push(init!);
         if (modelInput(init).phase === "plan")

@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -32,6 +33,7 @@ test("S09 · 真实统计期、固定来源和成员查询", async (t) => {
   await server.start();
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   const { pool } = await import("../lib/db");
   const { handle } = await import("../lib/api");
   t.after(async () => {
@@ -585,7 +587,11 @@ test("S09 · 真实统计期、固定来源和成员查询", async (t) => {
         conversationId,
         content,
       });
-      const reply = await answerQuestion(user, turn, { now: at, transport });
+      const reply = await answerQuestion(user, turn, {
+        token: user,
+        now: at,
+        transport,
+      });
       await finishAnswer(user, turn, { status: "completed", ...reply });
       assert.doesNotMatch(
         reply.content,

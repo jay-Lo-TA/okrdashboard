@@ -66,7 +66,16 @@ const env = {
 };
 const child = spawn(
   process.execPath,
-  ["node_modules/next/dist/bin/next", "start", "-p", String(port)],
+  [
+    "--import",
+    "tsx",
+    "--import",
+    "./tests/chat-preload.ts",
+    "node_modules/next/dist/bin/next",
+    "start",
+    "-p",
+    String(port),
+  ],
   {
     stdio: "inherit",
     env,

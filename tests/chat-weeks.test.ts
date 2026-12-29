@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -27,6 +28,7 @@ test("D15 · 首页周问答固定真实发布和追问范围，不采信模型�
   await server.start();
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   const origin = (process.env.APP_ORIGIN = "http://localhost:3000");
   const { pool, query, transaction } = await import("../lib/db");
@@ -214,6 +216,7 @@ test("D15 · 首页周问答固定真实发布和追问范围，不采信模型�
     });
     const chunks: string[] = [];
     const result = await answerQuestion(account, turn, {
+      token: account,
       now: at,
       transport: call,
       onText: (s) => chunks.push(s),
@@ -743,4 +746,73 @@ test("D15 · 首页周问答固定真实发布和追问范围，不采信模型�
       assert.equal(done.sources[0].cutoffDate, first);
     }
   });
+  await t.test(
+    "旧周历跨年按截止点查询进度，追问不把未发布当成零",
+    async (sub) => {
+      sub.mock.timers.enable({
+        apis: ["Date"],
+        now: Date.parse("2026-12-29T12:00:00+08:00"),
+      });
+      assert.equal((await query("SELECT * FROM okr_week_rules")).length, 0);
+      const calls: string[] = [];
+      sub.mock.method(
+        globalThis,
+        "fetch",
+        async (_url: string, init: RequestInit) => {
+          const input = modelInput(init);
+          calls.push(input.phase);
+          assert.doesNotMatch(JSON.stringify(input), /私有草稿|私有记忆/);
+          return modelResponse({ kind: "weeks", view: "trend" });
+        },
+      );
+      async function send(content: string, conversationId?: string) {
+        const response = await handle(
+          new Request(origin + "/api/chat", {
+            method: "POST",
+            headers: { origin, cookie: "okr_session=" + member },
+            body: JSON.stringify({
+              content,
+              requestId: randomUUID(),
+              conversationId,
+            }),
+          }),
+          ["chat"],
+        );
+        assert.equal(response.status, 200);
+        const events = (await response.text())
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        assert.equal(events.at(-1).status, "completed");
+        assert.doesNotMatch(JSON.stringify(events), /私有草稿|私有记忆/);
+        return { ...events.at(-1), id: events[0].conversationId };
+      }
+      const [week] = await query(
+        "SELECT id FROM okr_week_versions WHERE period_end='2026-12-25 07:00+08'",
+      );
+      for (const released of [false, true]) {
+        const reportId = released
+          ? await publish(week.id, "2026-12-25T08:00:00+08:00")
+          : undefined;
+        const current = await send("本周进度完成情况");
+        const last = await send("那上周呢", current.id);
+        assert.match(
+          current.content,
+          /2026-12-25 07:00（含）至 2027-01-01 07:00（不含）.*尚未截止.*无法核实/s,
+        );
+        assert.doesNotMatch(current.content, /0%|无应填/);
+        assert.deepEqual(current.sources, []);
+        assert.match(last.content, /2026-12-18 07:00.*2026-12-25 07:00/);
+        if (released) {
+          assert.equal(last.sources[0].versionId, reportId);
+          assert.equal(last.sources[0].weekVersionId, week.id);
+          assert.match(last.content, /飞书原文/);
+        } else {
+          assert.match(last.content, /暂无.*已发布/);
+          assert.deepEqual(last.sources, []);
+        }
+      }
+      assert.deepEqual(calls, Array(4).fill("plan"));
+    },
+  );
 });

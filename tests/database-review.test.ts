@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -36,6 +37,7 @@ test("D08A · 严格校订、逐版复核发布、旧版鉴权", async (t) => {
   const origin = (process.env.APP_ORIGIN = "http://localhost:3000");
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   const { pool, query, transaction } = await import("../lib/db");
   t.after(async () => {
     await pool.end();

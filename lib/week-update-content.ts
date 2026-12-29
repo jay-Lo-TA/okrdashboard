@@ -69,7 +69,8 @@ export async function updateLogs(
      JOIN okr_logs l ON l.snapshot_id=k.snapshot_id AND l.record_id=k.log_id AND l.source_key=u.source_key
      JOIN okr_log_created_times e ON e.source_key=l.source_key AND e.record_id=l.record_id
      WHERE u.snapshot_id=$1 AND u.week_version_id=$2 AND e.created_at>=v.period_start AND e.created_at<v.period_end
-     GROUP BY l.snapshot_id,l.record_id,e.source_key,e.record_id,v.id ORDER BY l.position`,
+     GROUP BY l.snapshot_id,l.record_id,e.source_key,e.record_id,v.id,l.position,e.created_at,e.evidence_snapshot_id,v.statuses,
+       l.body,l.author,l.business_date,l.reported_progress,l.filled_at,l.filled_at_raw,l.filled_at_precision,l.filled_at_source,l.filled_at_timezone,l.time_missing_reason ORDER BY l.position`,
     [snapshotId, weekId, saved],
   );
   const grouped = new Map<string, ProgressLog[]>();

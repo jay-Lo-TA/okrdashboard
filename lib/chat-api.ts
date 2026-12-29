@@ -1,10 +1,15 @@
+import { BusinessUnavailable } from "./query-db";
 import { z } from "zod";
 import { analyzeRisk, type RiskDisplay } from "./agent-risk";
 import { quickRate } from "./agent-runtime";
 import { cookie, currentAccount, getSession, HttpError } from "./auth";
 import { answerQuestion } from "./chat-answer";
 import { blockedQuestion, passwordHelp } from "./chat-input";
-import { reviewPublishedQuestion } from "./chat-policy";
+import {
+  type ChatCategories,
+  readPublishedChatPolicy,
+  reviewPublishedQuestion,
+} from "./chat-policy";
 import {
   acceptQuestion,
   finishAnswer,
@@ -69,6 +74,12 @@ function failure(error: unknown, signal: AbortSignal) {
   if (signal.aborted && signal.reason?.name !== "TimeoutError") return stopped;
   if (signal.aborted || error instanceof ModelTimeoutError)
     return { ...failed, code: "timeout", error: "回答超时，请重试。" };
+  if (error instanceof BusinessUnavailable)
+    return {
+      ...failed,
+      code: "unavailable",
+      error: "业务检索暂不可用，请联系管理员检查只读连接后重试。",
+    };
   if (error instanceof HttpError && error.status === 503)
     return {
       ...failed,
@@ -80,8 +91,12 @@ function failure(error: unknown, signal: AbortSignal) {
 
 // Only locally permitted, unrestricted questions can enter online review.
 export const chatPreflight = {
-  async review(content: string, signal: AbortSignal) {
-    return reviewPublishedQuestion(content, signal).catch(() => {
+  async review(
+    content: string,
+    signal: AbortSignal,
+    policy: Awaited<ReturnType<typeof readPublishedChatPolicy>>,
+  ) {
+    return reviewPublishedQuestion(content, signal, policy).catch(() => {
       throw new Error("无法核实对话策略");
     });
   },
@@ -124,13 +139,15 @@ export async function sendChat(req: Request, accountId: string) {
       { headers },
     );
   }
-  async function replay() {
+  async function replay(categories?: ChatCategories) {
     const { messages } = await getConversation(
       accountId,
       conversationId,
       false,
       new Date(),
       cookie(req),
+      answerId,
+      categories,
     );
     const answer = messages.find((m) => m.id === answerId)!;
     const { status, content, sources, expiredSource, noMemory, agent } = answer;
@@ -171,6 +188,7 @@ export async function sendChat(req: Request, accountId: string) {
       let expiry: ReturnType<typeof setTimeout> | undefined;
       async function generate() {
         let result;
+        let categories: ChatCategories | undefined;
         let context = turn.risk ?? undefined;
         const steps: RiskDisplay["steps"] = [];
         try {
@@ -181,12 +199,18 @@ export async function sendChat(req: Request, accountId: string) {
           else if (remaining <= 180_000)
             expiry = setTimeout(() => controller.abort(), remaining);
           signal.throwIfAborted();
+          const policy = await readPublishedChatPolicy().catch(() => {
+            throw new Error("无法核实对话策略");
+          });
+          signal.throwIfAborted();
+          categories = policy.categories;
           if (turn.risk) {
             const run = await analyzeRisk(
               { kind: "home", accountId, conversationId, token: cookie(req) },
               turn.content,
               {
                 signal,
+                categories,
                 context: turn.risk,
                 onScope(scope) {
                   context = scope;
@@ -200,6 +224,7 @@ export async function sendChat(req: Request, accountId: string) {
             if (!run.value) {
               if (run.status === "timeout") throw new ModelTimeoutError();
               if (run.status === "stopped") controller.abort();
+              if (run.status === "failed") throw new BusinessUnavailable();
               throw Error();
             }
             result = {
@@ -218,7 +243,7 @@ export async function sendChat(req: Request, accountId: string) {
             const reply = await Promise.race([
               turn.protectedTurn
                 ? undefined
-                : chatPreflight.review(turn.content, signal),
+                : chatPreflight.review(turn.content, signal, policy),
               aborted,
             ]);
             if ((await currentAccount(req))?.id !== accountId)
@@ -242,18 +267,26 @@ export async function sendChat(req: Request, accountId: string) {
                 }
               : {
                   status: "completed" as const,
-                  ...(await answerQuestion(accountId, turn, {
-                    signal,
-                    async reauthorize() {
-                      if ((await currentAccount(req))?.id !== accountId)
-                        controller.abort();
-                    },
-                    onText(content) {
-                      if (Date.now() >= expiresAt) controller.abort();
-                      signal.throwIfAborted();
-                      emit({ type: "delta", content });
-                    },
-                  })),
+                  ...(await Promise.race([
+                    aborted,
+                    answerQuestion(accountId, turn, {
+                      signal,
+                      token: cookie(req),
+                      policy,
+                      async reauthorize(sourcesValid = true) {
+                        if (
+                          !sourcesValid ||
+                          (await currentAccount(req))?.id !== accountId
+                        )
+                          controller.abort();
+                      },
+                      onText(content) {
+                        if (Date.now() >= expiresAt) controller.abort();
+                        signal.throwIfAborted();
+                        emit({ type: "delta", content });
+                      },
+                    }),
+                  ])),
                 };
           }
           if ((await currentAccount(req))?.id !== accountId) controller.abort();
@@ -288,7 +321,8 @@ export async function sendChat(req: Request, accountId: string) {
         );
         if (!disconnected) {
           if (turn.risk) {
-            const current = saved && !signal.aborted ? await replay() : null;
+            const current =
+              saved && !signal.aborted ? await replay(categories) : null;
             if (disconnected) return;
             if (current?.attempt === attempt && !signal.aborted) {
               emit({

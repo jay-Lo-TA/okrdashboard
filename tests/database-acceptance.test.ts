@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -93,6 +94,7 @@ async function isolatedDatabase(t: TestContext) {
     });
     t.diagnostic("PGlite · 不计入 PostgreSQL 性能结果");
   }
+  syntheticQueries(t);
   return import("../lib/db");
 }
 

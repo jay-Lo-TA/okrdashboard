@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { query, transaction } from "./db";
-import { readSnapshotGraph } from "./okr-graph";
+import { businessQueries } from "./query-db";
 import { readReportPage } from "./report-page";
 import { selectedStatistics } from "./reports";
 import { queryWeeks } from "./week-query";
@@ -74,15 +73,19 @@ function select(nodes: Node[], { node, owner }: z.infer<typeof scope>) {
 
 export async function queryRelations(input: z.input<typeof relations>) {
   const filter = relations.parse(input);
-  const [active] = await query<{ snapshot_id: string | null }>(
-    "SELECT snapshot_id FROM app_state WHERE id=1",
-  );
-  const versionId = active?.snapshot_id;
-  if (!versionId) return { status: "no-graph" as const };
-  const graph = await transaction((c) =>
-    readSnapshotGraph(c, versionId, "member"),
-  );
-  if (!graph) return { status: "no-graph" as const };
+  const result = await businessQueries.read(async (db) => {
+    const {
+      rows: [active],
+    } = await db.query<{ snapshot_id: string | null }>(
+      "SELECT snapshot_id FROM app_state WHERE id=1",
+    );
+    const versionId = active?.snapshot_id;
+    if (!versionId) return;
+    const graph = await businessQueries.graph(db, versionId);
+    return graph ? { graph, versionId } : undefined;
+  });
+  if (!result) return { status: "no-graph" as const };
+  const { graph, versionId } = result;
   const nodes = Object.values(graph.nodes).filter((n) => n.type !== "a");
   const match = select(nodes, filter);
   if (match.status !== "ok") return match;
@@ -131,7 +134,7 @@ export async function queryPublished(
     period: requested,
   } = published.parse(input);
   const weekly = requested?.start.includes("T");
-  const row = await transaction(async (c) => {
+  const row = await businessQueries.read(async (c) => {
     // The current page may be a custom date report. Only D13 can authorize
     // Friday evidence. Never pass a missing week's ID as the current pointer.
     const current = weekly ? null : await readReportPage(c, null, "member");

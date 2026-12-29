@@ -151,6 +151,49 @@ test.describe("站内问答与本地模拟模型", () => {
   });
   test.afterAll(async () => restore?.());
 
+  test("普通对话延续同一阅读计划，不展示业务来源", async ({
+    page,
+    baseURL,
+  }) => {
+    await signIn(page.request, baseURL!, "member-a");
+    await page.goto("/");
+    const box = page.getByLabel("提问");
+    for (const [question, text] of [
+      ["帮我本周安排一个阅读计划", "每晚阅读一章"],
+      ["压缩到三天", "三天读完七章"],
+    ]) {
+      const payload = await modelResponse(text).text();
+      answer = (res) => res.end(payload);
+      await box.fill(question);
+      await box.press("Enter");
+      await expect(page.locator(".assistant").last()).toContainText(text);
+    }
+    await expect(page.locator(".assistant")).toHaveCount(2);
+    await expect(page.getByRole("list", { name: "回答来源" })).toHaveCount(0);
+    await expect(page.getByRole("log")).not.toContainText(/负责人|填写率|周报/);
+  });
+
+  test("规划个人活动和撰写模板不启动受限分析", async ({ page, baseURL }) => {
+    await signIn(page.request, baseURL!, "member-a");
+    await page.goto("/");
+    const payload = await modelResponse("个人建议").text();
+    answer = (res) => res.end(payload);
+    for (const question of [
+      "请为我制定两周旅行计划，列出可能的风险",
+      "想写一份读书周报，请提供模板",
+    ]) {
+      const box = page.getByLabel("提问");
+      await box.fill(question);
+      await box.press("Enter");
+      await expect(page.locator(".user").last()).toHaveText(question);
+      await expect(page.locator(".assistant").last()).toContainText("个人建议");
+      await expect(page.getByLabel("发送")).toBeVisible();
+    }
+    await expect(page.locator(".assistant a,.assistant details")).toHaveCount(
+      0,
+    );
+  });
+
   test("首次流式发送、追问整段返回共用会话，阅读旧消息时不抢滚动", async ({
     page,
   }) => {

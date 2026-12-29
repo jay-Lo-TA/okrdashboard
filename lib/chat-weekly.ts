@@ -1,11 +1,12 @@
-import type { PoolClient } from "pg";
+import type { BusinessClient } from "./query-db";
 import { z } from "zod";
 import { weekRule } from "../public/report-format.js";
+import { weeklyFollow, asksDetails } from "./chat-intent";
 import { asksRate, beijing, datesIn, weekCount } from "./chat-period";
 import { answerPeriodDetails } from "./chat-week-details";
 import { pin, source, type WeekAnswer } from "./chat-weeks";
 import type { WeekContext } from "./conversations";
-import { transaction } from "./db";
+import { businessQueries } from "./query-db";
 import type { WeekPeriod } from "./week-calendar";
 import { memberCalendar } from "./week-history";
 import { queryWeekGroups, queryWeekRange } from "./week-query";
@@ -26,7 +27,8 @@ const bounds = (p: Omit<WeekPeriod, "sourceKey">) =>
 
 function line(w: Week, compare: boolean) {
   const fields = [bounds(w)];
-  if (w.status !== "published") fields.push(w.rateLabel);
+  if (w.status !== "published")
+    fields.push(w.rateLabel + "，暂时无法核实完成情况");
   else {
     if (!w.stats)
       fields.push(w.rateLabel, ...new Set(w.gaps.map((g) => g.reason)));
@@ -62,7 +64,10 @@ function detailsFor(q: string): Details {
   if (/风险|摘要|分析|延期|资源|冲突|校订/.test(q)) items.push("analysis");
   if (/证据|冻结|填写依据|填报依据|截止时.*(?:原文|日志)/.test(q))
     items.push("evidence");
-  else if (/原文|正文|谁填的|完成情况|进展|进度如何|工作情况/.test(q))
+  else if (
+    /原文|正文|谁填的|完成情况|进展|进度如何|工作情况/.test(q) ||
+    (asksRate(q) && asksDetails(q) && !items.length)
+  )
     items.push("body");
   return items;
 }
@@ -127,7 +132,7 @@ function describeRange(shown: Week[], segments?: WeekContext["segments"]) {
 // Resolve names only against the authorized, pinned roster. An open period
 // has no roster, so retain the requested name until a closed period is chosen.
 async function selectScope(
-  db: PoolClient,
+  db: BusinessClient,
   now: Date,
   context: WeekContext,
   candidates: Extract<Week, { status: "published" }>[],
@@ -141,9 +146,11 @@ async function selectScope(
   const named = q.match(
     /负责人(?:是|为|[:：])?([^的，。？！?]+?)(?:的|呢|$)/,
   )?.[1];
-  const search = q.match(
-    /(?:查询|帮我查|只看|仅看)([\p{Script=Han}·]{2,6}?)的?(?:本周|上周|本期)/u,
-  )?.[1];
+  const search = q
+    .replace(/(?:查询|帮我查|查看)(?:一下|一查|一看)/g, "查询")
+    .match(
+      /(?:查询|帮我查|只看|仅看)([\p{Script=Han}·]{2,6}?)的?(?:本周|上周|本期)/u,
+    )?.[1];
   const groupPins = candidates.map(pin);
   const departments =
     available && (only || hint.dept || /部门/.test(q))
@@ -157,6 +164,14 @@ async function selectScope(
         q.includes(dept + "部门") ||
         q.includes("部门" + dept)),
   )?.dept;
+  if (
+    available &&
+    (hint.dept !== undefined ||
+      (/部门/.test(q) &&
+        !/所有部门|全部部门|不限部门|空部门|无部门/.test(q))) &&
+    !matchDept
+  )
+    return "没有匹配的当期部门，请核对名称。";
   const rawName = hint.owner ?? named ?? (matchDept ? undefined : search);
   let dept = matchDept ?? inherit?.dept;
   if (/全团队|所有部门|全部部门|不限部门/.test(q)) dept = undefined;
@@ -189,7 +204,7 @@ async function selectScope(
     context.owner = inherit.ownerChoices[Number(choice) - 1];
     if (!context.owner) return "请按候选负责人序号选择。";
   }
-  if (context.ownerName && !context.owner && groups.length) {
+  if (context.ownerName && !context.owner && available) {
     const name = context.ownerName;
     const matches = [
       ...new Set(
@@ -217,6 +232,7 @@ export async function answerCalendarWeeks(
   now: Date,
   prior?: WeekContext,
   hint: Hint = {},
+  limits = { people: true, details: true },
 ): Promise<WeekAnswer | undefined> {
   const q = question.replace(/\s/g, "");
   if (
@@ -296,10 +312,7 @@ export async function answerCalendarWeeks(
   if (hint.kind === "relations" && /支撑|关系图|路径|上下游/.test(q) && !rate)
     return;
 
-  return transaction(async (db): Promise<WeekAnswer | undefined> => {
-    await db.query(
-      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-    );
+  return businessQueries.read(async (db): Promise<WeekAnswer | undefined> => {
     const calendar = await memberCalendar(db);
     const unavailable = (content: string): WeekAnswer => ({
       kind: "unavailable",
@@ -312,7 +325,15 @@ export async function answerCalendarWeeks(
       sources: [],
       weekContext,
     });
-    if (!calendar?.rules.length)
+    // A bound Friday schedule also defines an open period before the
+    // first configurable rule. Retain its half-open bounds on follow-ups.
+    const legacyProgress =
+      calendar?.legacyActive &&
+      (((current || latest) &&
+        /进度|完成情况|进展|工作情况/.test(q) &&
+        !rate) ||
+        (prior?.firstCutoff && prior.view === "logs"));
+    if (!calendar || (!calendar.rules.length && !legacyProgress))
       return prior?.firstCutoff && !explicit
         ? unavailable("原统计期来源已失效，请重新查询。")
         : undefined;
@@ -377,7 +398,10 @@ export async function answerCalendarWeeks(
               ?.cutoffDate));
     const follow = !fresh && prior && inside ? prior : undefined;
     const inherit =
-      follow ?? (/^[那再]|[他她它]的|呢[?？。]?$/.test(q) ? prior : undefined);
+      follow ??
+      (weeklyFollow(q) || /^[那再]|[他她它]的|呢[?？。]?$/.test(q)
+        ? prior
+        : undefined);
     let selected = date ? [date] : follow?.selected;
     let range: Query;
     if (segment) {
@@ -453,15 +477,18 @@ export async function answerCalendarWeeks(
           ? (inherit?.details ?? ["body"])
           : undefined,
     };
+    if (current && latest && view === "logs") context.view = view = "trend";
     const candidates = published.filter(
       (w) => !selected?.length || selected.includes(w.cutoffDate),
     );
-    const issue = await selectScope(db, now, context, candidates, {
-      q,
-      inherit,
-      choice,
-      hint: { owner: copied(hint.owner), dept: copied(hint.dept) },
-    });
+    const issue = limits.people
+      ? await selectScope(db, now, context, candidates, {
+          q,
+          inherit,
+          choice,
+          hint: { owner: copied(hint.owner), dept: copied(hint.dept) },
+        })
+      : undefined;
     if (issue) return clarify(issue, context);
     const { owner, dept } = context;
     if (context.owner || dept !== undefined)
@@ -519,7 +546,12 @@ export async function answerCalendarWeeks(
           : "没有可比的相邻两期，无法计算降幅。",
       );
     }
-    if (view === "trend" || view === "drop" || reply.kind === "unavailable") {
+    if (
+      !limits.details ||
+      view === "trend" ||
+      view === "drop" ||
+      reply.kind === "unavailable"
+    ) {
       lines.push(
         ...describeRange(
           shown,

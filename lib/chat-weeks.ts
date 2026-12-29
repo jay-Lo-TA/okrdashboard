@@ -1,7 +1,7 @@
-import type { PoolClient } from "pg";
+import type { BusinessClient } from "./query-db";
 import type { WeekContext, WeekSource } from "./conversations";
 import { beijing, type chatPeriod } from "./chat-period";
-import { transaction } from "./db";
+import { businessQueries } from "./query-db";
 import { focusLabels } from "./meeting-focus";
 import type { Due } from "./okr-coverage";
 import { readReportPage } from "./report-page";
@@ -92,7 +92,7 @@ function line(w: Week) {
 }
 
 async function* pages(
-  c: PoolClient,
+  c: BusinessClient,
   w: Published,
   filter: Filter,
   now: Date,
@@ -122,6 +122,7 @@ export async function answerWeeks(
   period: Period,
   now: Date,
   hints: { owner?: string; dept?: string; node?: string },
+  details = true,
 ): Promise<WeekAnswer> {
   const q = question.replace(/\s/g, "");
   const { count, cutoffDate, prior, view, choice, boundary } = period;
@@ -140,7 +141,7 @@ export async function answerWeeks(
     name && !/谁|哪些|哪位|名单|分别/.test(name) ? name : undefined;
   let dept =
     copy(hints.dept) ??
-    (!ownerName && !/负责人/.test(q) ? only : undefined) ??
+    (!ownerName && !hints.node && !/负责人/.test(q) ? only : undefined) ??
     prior?.dept;
   let owner = prior?.owner;
   if (/全团队|所有部门|全部部门|不限部门/.test(q)) dept = undefined;
@@ -156,10 +157,9 @@ export async function answerWeeks(
       sources: [],
       weekContext: prior,
     };
-  return transaction(async (c): Promise<WeekAnswer> => {
+  return businessQueries.read(async (c): Promise<WeekAnswer> => {
     // Hold no transaction across a model call. Every page and the D11 text
     // lookup use the same snapshot as the D13 authorization and selection.
-    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
     let result = await queryWeeks(
       c,
       { count, cutoffDate, dept, owner },
@@ -274,7 +274,7 @@ export async function answerWeeks(
           ? "以下各期并列下降最多，请按截止日或序号选择。"
           : "下降最多的是以下一期。",
       );
-    } else if (view !== "trend") {
+    } else if (details && view !== "trend") {
       const candidates = selected?.length
         ? selected
         : result.weeks.map((w) => w.cutoffDate);
@@ -293,10 +293,13 @@ export async function answerWeeks(
       return noRelease(header + "\n" + shown.map(line).join("\n"));
     for (const [i, w] of shown.entries()) {
       lines.push((view === "drop" ? `${i + 1}. ` : "") + line(w));
-      if (w.status === "published" && (view === "trend" || view === "drop"))
+      if (
+        w.status === "published" &&
+        (!details || view === "trend" || view === "drop")
+      )
         sources.push(source(w, filter));
     }
-    if (view === "drop" || view === "trend") return answer();
+    if (!details || view === "drop" || view === "trend") return answer();
     const w = shown[0];
     if (w.status !== "published") return noRelease(noData);
     const rows: (Due & { logIds: string[] })[] = [];

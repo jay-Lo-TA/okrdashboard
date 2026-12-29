@@ -860,7 +860,9 @@ export function ChatHome({
                 send();
               }}
               placeholder={
-                messages.length ? "继续提问…" : "询问目标、关键结果或本期进展…"
+                messages.length
+                  ? "继续提问…"
+                  : "自由提问，或查询 OKR 和本期进展…"
               }
             />
             {generating ? (

@@ -473,7 +473,7 @@ function listing({ kind, krId, logId }: Detail, includeCreation: boolean) {
         JOIN okr_week_logs w USING(version_id,log_id,log_snapshot_id)
         JOIN okr_log_krs a ON a.snapshot_id=w.log_snapshot_id AND a.log_id=w.log_id AND a.kr_id=k.kr_id
         WHERE ${target} AND ($12::text IS NULL OR w.log_id=$12)
-        GROUP BY w.version_id,w.log_id,k.due_snapshot_id`,
+        GROUP BY w.version_id,w.log_id,k.due_snapshot_id,w.log_snapshot_id,w.position,w.log_created_at,w.creation_snapshot_id`,
       page: `SELECT p.log_id AS "recordId",p."krIds",p.corrected,l.author,l.body,
           to_char(l.business_date,'YYYY-MM-DD') AS date,l.reported_progress AS "reportedProgress",
           ${
@@ -692,9 +692,16 @@ export async function queryWeekRange(
   input: z.input<typeof history>,
   now = new Date(),
   pinned?: readonly WeekReference[],
+  calendar?: NonNullable<Calendar>,
 ) {
   const parsed = history.parse(input);
-  return timeline(db, await memberCalendar(db), parsed, now, pinned);
+  return timeline(
+    db,
+    calendar ?? (await memberCalendar(db)),
+    parsed,
+    now,
+    pinned,
+  );
 }
 
 export async function queryWeekList(db: Connection, now = new Date()) {
@@ -733,15 +740,17 @@ export async function queryWeekSource(
   db: Connection,
   input: WeekReference | Record<string, string>,
   now = new Date(),
+  calendar?: NonNullable<Calendar>,
 ) {
   const ref = reference.parse(input);
-  const p = (await memberCalendar(db))?.byCutoff(ref.cutoffDate);
+  calendar ??= (await memberCalendar(db)) ?? undefined;
+  const p = calendar?.byCutoff(ref.cutoffDate);
   if (!p || Date.parse(p.end) > +now) return null;
   const [week] = await readPeriods(db, [p], now, {}, [ref]);
   if (!week) return null;
   const report = await readReportPage(db, ref.reportId, "member");
   if (!report || report.page.weekVersionId !== ref.weekVersionId) return null;
-  const supplements = await readPublishedSupplements(db, ref, now);
+  const supplements = await readPublishedSupplements(db, ref, now, calendar);
   if (!supplements) return null;
   return { week, report, supplements, hasUpdate: week.hasUpdate };
 }

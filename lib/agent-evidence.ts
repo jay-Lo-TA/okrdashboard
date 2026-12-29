@@ -1,12 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
-import type { PoolClient } from "pg";
-import { z } from "zod";
+import { businessQueries, type BusinessClient } from "./query-db";
 import type { AgentIdentity } from "./agent-runtime";
 import { transaction } from "./db";
-import { refs, text } from "./feishu";
+import { mixed } from "./chat-access";
+import { chatActor } from "./chat-policy";
 import { readSnapshotGraph } from "./okr-graph";
 import { readWeek } from "./okr-week";
-import { readReportPage } from "./report-page";
 import { weeklyLog } from "./reports";
 import { digest } from "./security";
 import type { Node, ProgressLog } from "./types";
@@ -23,64 +22,74 @@ export type AgentReader =
   | (Extract<AgentIdentity, { kind: "home" }> & { token: string })
   | (Extract<AgentIdentity, { kind: "job" }> & { sourceKey: string });
 
+function grant(
+  reader: Extract<AgentReader, { kind: "home" }>,
+  scope?: "published" | "progress",
+) {
+  return chatActor(
+    reader.accountId,
+    reader.conversationId,
+    reader.token,
+    scope === "progress" ? [...mixed, "progress"] : scope ? mixed : [],
+  );
+}
+
 async function read<T>(
+  reader: AgentReader,
   signal: AbortSignal | undefined,
-  fn: (db: PoolClient) => Promise<T>,
+  fn: (db: BusinessClient) => Promise<T>,
+  progress = false,
 ) {
   signal?.throwIfAborted();
-  const result = await transaction(async (db) => {
-    await db.query(
-      "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-    );
-    return fn(db);
-  });
-  signal?.throwIfAborted();
+  // Background jobs retain their own explicit source grant.
+  if (reader.kind === "job")
+    return transaction(async (db) => {
+      await db.query(
+        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+      );
+      const result = await fn(db);
+      signal?.throwIfAborted();
+      return result;
+    });
+  const allowed = async () => {
+    const account = await grant(reader, progress ? "progress" : "published");
+    if (!account || (progress && account.role !== "admin")) throw new Error();
+    signal?.throwIfAborted();
+  };
+  await allowed();
+  const result = await businessQueries.read(fn);
+  await allowed();
   return result;
 }
 
-async function scope(db: PoolClient, reader: AgentReader) {
-  if (reader.kind === "home") {
-    if (
-      !reader.token ||
-      !z.uuid().safeParse(reader.accountId).success ||
-      !z.uuid().safeParse(reader.conversationId).success
-    )
-      return null;
-    const {
-      rows: [account],
-    } = await db.query(
-      `SELECT a.role FROM admins a JOIN sessions s ON s.admin_id=a.id
-      JOIN conversations c ON c.account_id=a.id
-      WHERE a.id=$1 AND c.id=$2 AND s.token_hash=$3 AND s.expires_at>now()
-        AND a.enabled AND NOT a.must_change_password`,
-      [reader.accountId, reader.conversationId, digest(reader.token)],
-    );
-    if (!account) return null;
-    return {
-      calendar: await memberCalendar(db),
-      admin: account.role === "admin",
-    };
-  }
-  if (reader.kind !== "job" || !reader.taskId || !reader.sourceKey) return null;
+async function scope(db: BusinessClient, reader: AgentReader) {
   const calendar = await memberCalendar(db);
-  return calendar?.sourceKey === reader.sourceKey
-    ? { calendar, admin: false }
-    : null;
+  if (reader.kind === "home") return { calendar };
+  if (
+    reader.kind === "job" &&
+    reader.taskId &&
+    reader.sourceKey &&
+    calendar?.sourceKey === reader.sourceKey
+  )
+    return { calendar };
 }
 
-export function authorizeAgent(reader: AgentReader, signal: AbortSignal) {
-  return read(signal, async (db) => !!(await scope(db, reader)));
+export async function authorizeAgent(reader: AgentReader, signal: AbortSignal) {
+  signal.throwIfAborted();
+  if (reader.kind === "home") return !!(await grant(reader));
+  return read(reader, signal, async (db) => !!(await scope(db, reader)));
 }
 
 const stamp = (value: unknown) => digest(JSON.stringify(value));
 
 async function publication(
-  db: PoolClient,
+  db: BusinessClient,
   { cutoffDate, reportId, weekVersionId }: WeekReference,
   now: Date,
+  calendar: NonNullable<Awaited<ReturnType<typeof memberCalendar>>>,
 ) {
   const ref = { cutoffDate, reportId, weekVersionId };
-  const result = await queryWeekSource(db, ref, now);
+  const result = await queryWeekSource(db, ref, now, calendar);
   if (!result) return null;
   const { entries, missing, run } = result.report.data;
   const { unverifiedCount, ...week } = result.week;
@@ -108,17 +117,20 @@ async function publication(
   return { source, week, ...facts };
 }
 
-export function queryAgentWeeks(
+export async function queryAgentWeeks(
   reader: AgentReader,
   selection: "published" | "calendar" | readonly WeekReference[],
   now = new Date(),
   signal?: AbortSignal,
 ) {
-  return read(signal, async (db) => {
-    const reports: NonNullable<Awaited<ReturnType<typeof publication>>>[] = [];
-    const gaps: { start: string; end: string; cutoffDate: string }[] = [];
-    const empty = { reports, gaps, comparable: false };
-    if (!(await scope(db, reader))?.calendar) return empty;
+  const reports: NonNullable<Awaited<ReturnType<typeof publication>>>[] = [];
+  const gaps: { start: string; end: string; cutoffDate: string }[] = [];
+  const empty = { reports, gaps, comparable: false };
+  signal?.throwIfAborted();
+  if (reader.kind === "home" && !(await grant(reader))) return empty;
+  return read(reader, signal, async (db) => {
+    const calendar = (await scope(db, reader))?.calendar;
+    if (!calendar) return empty;
     const pins = typeof selection === "string" ? undefined : selection;
     if (
       pins
@@ -135,6 +147,7 @@ export function queryAgentWeeks(
           : { anchor: "all" },
       now,
       pins,
+      calendar,
     );
     const indices = weeks.flatMap((w, i) =>
       w.status === "published" ? [i] : [],
@@ -146,7 +159,9 @@ export function queryAgentWeeks(
     for (const w of slots) {
       signal?.throwIfAborted();
       const report =
-        w.status === "published" ? await publication(db, w, now) : null;
+        w.status === "published"
+          ? await publication(db, w, now, calendar)
+          : null;
       if (report) reports.push(report);
       if (!report || report.week.kind === "gap")
         gaps.push({ start: w.start, end: w.end, cutoffDate: w.cutoffDate });
@@ -163,18 +178,23 @@ export function queryAgentWeeks(
   });
 }
 
-async function active(db: PoolClient, key: string, now: Date) {
+async function active(
+  db: BusinessClient,
+  key: string,
+  now: Date,
+  job: boolean,
+) {
   const {
     rows: [row],
   } = await db.query<{ id: string }>(
     `SELECT o.snapshot_id AS id FROM app_state a
-    JOIN okr_snapshots o USING(snapshot_id) JOIN snapshots s ON s.id=o.snapshot_id
+    JOIN okr_snapshots o USING(snapshot_id)
     WHERE a.id=1 AND o.source_key=$1 AND o.source_scope='all_records' AND o.observed_at<=$2
-      AND (NOT s.data ? 'sourceKey' OR s.data->>'sourceKey'=o.source_key)`,
+    ${job ? "AND EXISTS (SELECT FROM snapshots s WHERE s.id=o.snapshot_id AND (NOT s.data ? 'sourceKey' OR s.data->>'sourceKey'=o.source_key))" : ""}`,
     [key, now],
   );
   if (!row) return null;
-  const graph = await readSnapshotGraph(db, row.id, "member");
+  const graph = await readSnapshotGraph(db, row.id, "member", true);
   return (
     graph && { snapshotId: row.id, graph, syncedAt: graph.snapshot.extractedAt }
   );
@@ -184,15 +204,18 @@ function label({ id, title, owner, ownerIds }: Node) {
   return { id, title, owner, ownerIds };
 }
 
-export function queryAgentRelations(
+export async function queryAgentRelations(
   reader: AgentReader,
   krIds: readonly string[],
   now = new Date(),
   signal?: AbortSignal,
 ) {
-  return read(signal, async (db) => {
+  if (reader.kind === "home" && !(await grant(reader))) return [];
+  return read(reader, signal, async (db) => {
     const calendar = (await scope(db, reader))?.calendar;
-    const current = calendar && (await active(db, calendar.sourceKey, now));
+    const current =
+      calendar &&
+      (await active(db, calendar.sourceKey, now, reader.kind === "job"));
     if (!current) return [];
     const { snapshotId, graph, syncedAt } = current;
     return [...new Set(krIds)].flatMap((krId) => {
@@ -221,121 +244,74 @@ export function queryAgentRelations(
   });
 }
 
-export function queryAgentProgress(
+export async function queryAgentProgress(
   reader: AgentReader,
   now = new Date(),
   signal?: AbortSignal,
 ) {
-  return read(signal, async (db) => {
-    if (reader.kind !== "home") return [];
-    const grant = await scope(db, reader);
-    const period = grant?.admin && grant.calendar?.at(now);
-    if (!period || !period.sourceKey.startsWith("feishu:")) return [];
-    const { start, end, sourceKey } = period;
-    const current = await active(db, sourceKey, now);
-    if (!current) return [];
-    const { snapshotId, graph, syncedAt } = current;
-    // Only the latest pending progress preview for this exact period. A
-    // successful job alone, or an older superseded page, cannot grant access.
-    const {
-      rows: [draft],
-    } = await db.query<{ id: string }>(
-      `SELECT r.id FROM reports r
-      JOIN report_review_state v ON v.id=r.id JOIN report_pages p ON p.report_id=r.id
-      JOIN okr_snapshots o ON o.snapshot_id=r.snapshot_id
-      WHERE v.review_status='pending' AND NOT v.was_published AND v.latest_report_id=r.id
-        AND r.snapshot_id=$1 AND r.week_version_id IS NULL AND v.week_source IS NULL
-        AND p.run->>'progressWeek'='currentWeek' AND p.run->>'start'=$2 AND p.run->>'end'=$3
-        AND p.run->>'snapshotId'=r.snapshot_id::text AND p.metadata->>'snapshotId'=r.snapshot_id::text
-        AND p.metadata->>'source'=o.source_url AND p.run=r.data->'run'
-        AND NOT EXISTS(SELECT FROM report_page_krs k WHERE k.report_id=r.id AND k.filled
-          AND (k.kr_id IS DISTINCT FROM k.node->>'id'
-            OR k.legacy_logs IS DISTINCT FROM r.data->'entries'->(k.position-1)->'logs'
-            OR k.node IS DISTINCT FROM r.data->'entries'->(k.position-1)->'node'))
-      ORDER BY r.created_at DESC,r.id LIMIT 1`,
-      [snapshotId, start, end],
-    );
-    if (!draft) return [];
-    signal?.throwIfAborted();
-    const page = await readReportPage(db, draft.id, "preview");
-    if (
-      !page ||
-      page.published ||
-      page.page.weekVersionId ||
-      page.snapshotId !== snapshotId
-    )
-      return [];
-    const { rows } = await db.query<{
-      log: ProgressLog;
-      ms: string;
-      fields: Record<string, unknown>;
-    }>(
-      `SELECT s.data->'logs'->l.position AS log,l.business_date_raw AS ms,
-        s.data->'raw'->'logs'->l.position->'fields' AS fields
-      FROM okr_logs l JOIN snapshots s ON s.id=l.snapshot_id
-      WHERE l.snapshot_id=$1 AND l.source_key=$2 AND s.data->>'sourceKey'=$2 AND l.record_id=ANY($5::text[])
-        AND CASE WHEN l.business_date_raw ~ '^[0-9]{12,13}$' THEN l.business_date_raw::bigint END <@ int8range($3,$4,'[)')
-        AND s.data->'raw'->'logs'->l.position->>'record_id'=l.record_id
-        AND s.data->'raw'->'logs'->l.position->'fields'->>'date'=l.business_date_raw
-        AND s.data->'logs'->l.position=jsonb_strip_nulls(jsonb_build_object(
-          'recordId',l.record_id,'author',l.author,'body',l.body,'date',to_char(l.business_date,'YYYY-MM-DD'),
-          'reportedProgress',l.reported_progress,'krIds',ARRAY(SELECT k.kr_id FROM okr_log_krs k
-          WHERE k.snapshot_id=l.snapshot_id AND k.log_id=l.record_id ORDER BY k.position)))`,
-      [
-        snapshotId,
-        sourceKey,
-        Date.parse(start),
-        Date.parse(end),
-        page.data.entries.flatMap((e) => e.logs.map((l) => l.recordId)),
-      ],
-    );
-    const originals = new Map(rows.map((r) => [r.log.recordId, r]));
-    return page.data.entries.flatMap(({ node, logs }) => {
-      const kr = graph.nodes[node.id];
-      if (
-        kr?.type !== "k" ||
-        !isDeepStrictEqual(kr, node) ||
-        !page.data.run.statuses.includes(kr.status)
-      )
-        return [];
-      return logs.flatMap((log) => {
-        const original = originals.get(log.recordId);
-        if (
-          !original ||
-          text(original.fields.body) !== log.body ||
-          !isDeepStrictEqual(refs(original.fields.krIds), log.krIds) ||
-          !log.body.trim() ||
-          !log.krIds.includes(kr.id) ||
-          !isDeepStrictEqual(original.log, log)
-        )
-          return [];
+  if (reader.kind !== "home" || (await grant(reader))?.role !== "admin")
+    return [];
+  const result = await read(
+    reader,
+    signal,
+    async (db) => {
+      const period = (await memberCalendar(db))?.at(now);
+      if (!period) return [];
+      const { start, end } = period;
+      const { rows } = await db.query(
+        `SELECT p.report_id,p.snapshot_id,p.kr_id,p.log_id,p.body,p.reported_progress,p.business_ms,p.author,p.kr_ids,
+        n.title,u.owner,u.owner_ids,to_char(n.observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS synced
+        FROM query_api.progress_logs p JOIN query_api.nodes n ON n.snapshot_id=p.snapshot_id AND n.record_id=p.kr_id
+        JOIN query_api.people u ON u.snapshot_id=p.snapshot_id AND u.record_id=p.kr_id
+        WHERE p.period_start=$1 AND p.period_end=$2 ORDER BY p.kr_id,p.business_ms,p.log_id`,
+        [start, end],
+      );
+      return rows.map((row) => {
+        const businessMs = Number(row.business_ms);
+        const kr = {
+          id: String(row.kr_id),
+          title: String(row.title),
+          owner: String(row.owner),
+          ownerIds: row.owner_ids as string[],
+        };
+        // Preserve the original jsonb projection order used in stored stamps.
+        const log: ProgressLog = {
+          body: row.body,
+          date: new Date(businessMs + 28800000).toISOString().slice(0, 10),
+          krIds: row.kr_ids,
+          author: row.author,
+          recordId: row.log_id,
+          ...(row.reported_progress !== null && {
+            reportedProgress: row.reported_progress,
+          }),
+        };
         const facts = {
-          kr: label(kr),
+          kr,
           log,
-          businessMs: Number(original.ms),
+          businessMs,
           start,
           end,
-          syncedAt,
+          syncedAt: String(row.synced).replace(/(\.\d{3})000Z$/, "$1Z"),
         };
-        return [
-          {
-            ...facts,
-            source: {
-              type: "progress" as const,
-              reportId: draft.id,
-              snapshotId,
-              krId: kr.id,
-              logId: log.recordId,
-              stamp: stamp(facts),
-            },
+        return {
+          ...facts,
+          source: {
+            type: "progress" as const,
+            reportId: String(row.report_id),
+            snapshotId: String(row.snapshot_id),
+            krId: kr.id,
+            logId: log.recordId,
+            stamp: stamp(facts),
           },
-        ];
+        };
       });
-    });
-  }).catch(() => {
+    },
+    true,
+  ).catch(() => {
     signal?.throwIfAborted();
     return [];
   });
+  return (await grant(reader))?.role === "admin" ? result : [];
 }
 
 export type ProgressReference = Awaited<

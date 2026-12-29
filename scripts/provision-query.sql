@@ -60,6 +60,10 @@ BEGIN
     to_regclass('query_api.filtered_statistics') IS NULL OR
     (SELECT relowner FROM pg_class WHERE oid=to_regclass('public.query_week_counts'))<>migrator)
   THEN RAISE EXCEPTION 'Unexpected aggregate view'; END IF;
+  IF to_regclass('public.query_due') IS NOT NULL AND (
+    to_regclass('query_api.okr_week_krs') IS NULL OR
+    (SELECT relowner FROM pg_class WHERE oid=to_regclass('public.query_due'))<>migrator)
+  THEN RAISE EXCEPTION 'Unexpected roster view'; END IF;
   EXECUTE format('SET LOCAL ROLE %s',migrator);
 END $$;
 
@@ -79,7 +83,14 @@ WITH roster AS (
 SELECT version_id,owner_key,dept,count(DISTINCT kr_id) AS total,
   count(DISTINCT kr_id) FILTER (WHERE filled) AS filled
 FROM roster GROUP BY version_id,GROUPING SETS ((owner_key),(dept),(owner_key,dept));
+CREATE OR REPLACE VIEW public.query_due WITH (security_barrier) AS
+SELECT version_id,kr_id,due_snapshot_id FROM public.okr_week_krs d WHERE EXISTS (
+  SELECT FROM public.week_releases w WHERE w.week_version_id=d.version_id
+    AND w.period_end<=statement_timestamp() AND w.published_at<=statement_timestamp());
 RESET ROLE;
+REVOKE ALL ON public.query_due FROM PUBLIC;
+GRANT SELECT (version_id,kr_id,due_snapshot_id) ON public.query_due TO okr_query_owner;
+
 REVOKE ALL ON public.query_week_counts FROM PUBLIC;
 GRANT SELECT (version_id,owner_key,dept,total,filled) ON public.query_week_counts TO okr_query_owner;
 
@@ -110,6 +121,24 @@ GRANT SELECT (source_key,record_id,created_at) ON public.okr_log_created_times T
 GRANT SELECT (snapshot_id,record_id,source_key,position,business_date,business_date_raw,body,author,filled_at,reported_progress)
   ON public.okr_logs TO okr_query_owner;
 GRANT SELECT (snapshot_id,kr_id,log_id,position) ON public.okr_log_krs TO okr_query_owner;
+
+GRANT SELECT (rule_version,weekday,cutoff_time,statuses,boundary_version,coverage_version) ON public.okr_week_rules TO okr_query_owner;
+GRANT SELECT (rule_version,statuses,precedence) ON public.week_releases TO okr_query_owner;
+GRANT SELECT (source_key,rule_version,rule_number,kind,statuses,parent_id,due_snapshot_id,log_snapshot_id,
+  capture_snapshot_id,before_snapshot_id,after_snapshot_id,capture_timing,period_start,period_end,read_started_at,gaps)
+  ON public.okr_week_versions TO okr_query_owner;
+GRANT SELECT (log_snapshot_id,position,creation_snapshot_id) ON public.okr_week_logs TO okr_query_owner;
+GRANT SELECT (source_key,snapshot_id,rule_version,period_start,period_end,record_id,decision,reviewed_at,
+  target_rule_version,target_start,target_end) ON public.okr_week_supplements TO okr_query_owner;
+GRANT SELECT (filled_at_precision) ON public.okr_logs TO okr_query_owner;
+GRANT SELECT (evidence_snapshot_id) ON public.okr_log_created_times TO okr_query_owner;
+GRANT SELECT (read_started_at) ON public.okr_snapshots TO okr_query_owner;
+GRANT SELECT (position) ON public.okr_nodes TO okr_query_owner;
+GRANT SELECT (child_kind) ON public.okr_edges TO okr_query_owner;
+GRANT SELECT (display_name) ON public.okr_node_people TO okr_query_owner;
+GRANT SELECT (after_report_id,original_report_id) ON public.report_focus_edits TO okr_query_owner;
+GRANT SELECT (owners) ON public.report_pages TO okr_query_owner;
+GRANT SELECT (reported_progress) ON public.report_page_krs TO okr_query_owner;
 
 SET LOCAL ROLE okr_query_owner;
 CREATE OR REPLACE VIEW query_api.active WITH (security_barrier) AS
@@ -287,6 +316,167 @@ WHERE k.filled AND n.kind='k' AND jsonb_typeof(d.run->'statuses')='array' AND d.
   AND EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(k.legacy_logs)='array'
     THEN k.legacy_logs END) AS logs(item) WHERE item=original);
 
+CREATE OR REPLACE VIEW query_api.progress_logs WITH (security_barrier) AS
+SELECT p.*,l.author,ARRAY(SELECT k.kr_id FROM public.okr_log_krs k WHERE k.snapshot_id=p.snapshot_id
+  AND k.log_id=p.log_id ORDER BY k.position) AS kr_ids
+FROM query_api.progress p JOIN public.okr_logs l ON l.snapshot_id=p.snapshot_id AND l.record_id=p.log_id;
+
+-- The shared calendar readers run with pg_catalog,query_api as their only
+-- search path. Each projection is bounded by the current graph or a release.
+CREATE OR REPLACE VIEW query_api.sync_schedule WITH (security_barrier) AS
+SELECT purpose,source_key FROM public.sync_schedule WHERE purpose='friday';
+
+CREATE OR REPLACE VIEW query_api.app_state WITH (security_barrier) AS
+SELECT a.id,g.snapshot_id,p.report_id FROM public.app_state a
+LEFT JOIN query_api.active g USING(snapshot_id)
+LEFT JOIN query_api.published p ON p.report_id=a.report_id WHERE a.id=1;
+
+CREATE OR REPLACE VIEW query_api.okr_week_rules WITH (security_barrier) AS
+SELECT source_key,rule_version,rule_number,weekday,cutoff_time,statuses,boundary_version,
+  coverage_version,effective_at,first_cutoff,legacy_until FROM public.okr_week_rules
+WHERE source_key=coalesce((SELECT source_key FROM query_api.sync_schedule),(SELECT source_key FROM query_api.active));
+
+CREATE OR REPLACE VIEW query_api.week_releases WITH (security_barrier) AS
+SELECT w.source_key,w.rule_version,w.statuses,w.period_start,w.period_end,w.report_id,
+  w.week_version_id,w.published_at,w.precedence
+FROM public.week_releases w JOIN public.okr_week_versions v ON v.id=w.week_version_id
+WHERE w.period_end<=statement_timestamp() AND w.published_at<=statement_timestamp()
+  AND (v.observed_at IS NULL OR v.observed_at<=statement_timestamp())
+  AND w.source_key=coalesce((SELECT source_key FROM query_api.sync_schedule),(SELECT source_key FROM query_api.active));
+
+CREATE OR REPLACE VIEW query_api.okr_week_versions WITH (security_barrier) AS
+SELECT id,source_key,rule_version,rule_number,kind,statuses,parent_id,due_snapshot_id,log_snapshot_id,
+  capture_snapshot_id,before_snapshot_id,after_snapshot_id,capture_timing,period_start,period_end,
+  read_started_at,observed_at,
+  CASE WHEN stats IS NOT NULL THEN jsonb_build_object('total',stats->'total','filled',stats->'filled',
+    'missing',stats->'missing','rate',stats->'rate','logCount',stats->'logCount') END AS stats,
+  coalesce((SELECT jsonb_agg(jsonb_build_object('reason',item->>'reason'))
+    FROM jsonb_array_elements(gaps) AS g(item)),'[]') AS gaps
+FROM public.okr_week_versions v WHERE EXISTS (SELECT FROM query_api.week_releases p WHERE p.week_version_id=v.id);
+
+CREATE OR REPLACE VIEW query_api.okr_week_krs WITH (security_barrier) AS
+SELECT version_id,kr_id,due_snapshot_id FROM public.query_due d
+WHERE EXISTS (SELECT FROM query_api.week_releases p WHERE p.week_version_id=d.version_id);
+
+CREATE OR REPLACE VIEW query_api.okr_week_hits WITH (security_barrier) AS
+SELECT version_id,kr_id,log_id,log_snapshot_id FROM public.okr_week_hits h
+WHERE EXISTS (SELECT FROM query_api.week_releases p WHERE p.week_version_id=h.version_id);
+
+CREATE OR REPLACE VIEW query_api.okr_week_logs WITH (security_barrier) AS
+SELECT version_id,log_id,log_snapshot_id,position,log_created_at,creation_snapshot_id
+FROM public.okr_week_logs l WHERE EXISTS (SELECT FROM query_api.week_releases p WHERE p.week_version_id=l.version_id);
+
+CREATE OR REPLACE VIEW query_api.okr_week_updates WITH (security_barrier) AS
+SELECT snapshot_id,source_key,week_version_id FROM public.okr_week_updates u
+WHERE EXISTS (SELECT FROM query_api.published p WHERE p.week_version_id=u.week_version_id AND p.update_id=u.snapshot_id::text);
+
+CREATE OR REPLACE VIEW query_api.okr_week_update_hits WITH (security_barrier) AS
+SELECT h.update_snapshot_id,h.kr_id,h.log_id,h.log_snapshot_id FROM public.okr_week_update_hits h
+JOIN query_api.okr_week_updates u ON u.snapshot_id=h.update_snapshot_id
+JOIN query_api.okr_week_versions v ON v.id=u.week_version_id
+JOIN public.okr_log_created_times e ON e.source_key=u.source_key AND e.record_id=h.log_id
+WHERE e.created_at>=v.period_start AND e.created_at<v.period_end;
+
+CREATE OR REPLACE VIEW query_api.okr_week_supplements WITH (security_barrier) AS
+SELECT s.source_key,s.snapshot_id,s.rule_version,s.period_start,s.period_end,
+  CASE WHEN target THEN s.record_id END AS record_id,CASE WHEN target THEN 'confirm' END AS decision,
+  CASE WHEN target THEN s.reviewed_at END AS reviewed_at,
+  CASE WHEN target THEN s.target_rule_version END AS target_rule_version,
+  CASE WHEN target THEN s.target_start END AS target_start,CASE WHEN target THEN s.target_end END AS target_end
+FROM public.okr_week_supplements s CROSS JOIN LATERAL (SELECT s.decision='confirm' AND s.reviewed_at<=statement_timestamp()
+  AND EXISTS (SELECT FROM query_api.week_releases w WHERE (w.source_key,w.rule_version,w.period_start,w.period_end)=
+    (s.source_key,s.target_rule_version,s.target_start,s.target_end)) AS target) t
+WHERE target OR EXISTS (SELECT FROM query_api.week_releases w WHERE (w.source_key,w.rule_version,w.period_start,w.period_end)=
+    (s.source_key,s.rule_version,s.period_start,s.period_end));
+
+CREATE OR REPLACE VIEW query_api.okr_logs WITH (security_barrier) AS
+SELECT snapshot_id,source_key,record_id,position,body,author,business_date,reported_progress,filled_at,filled_at_precision,
+  NULL::text AS filled_at_raw,NULL::text AS filled_at_source,NULL::text AS filled_at_timezone,NULL::text AS time_missing_reason
+FROM public.okr_logs l WHERE (snapshot_id,record_id) IN (
+  SELECT log_snapshot_id,log_id FROM query_api.okr_week_hits
+  UNION ALL SELECT log_snapshot_id,log_id FROM query_api.okr_week_update_hits
+  UNION ALL SELECT snapshot_id,record_id FROM query_api.okr_week_supplements WHERE decision='confirm');
+
+CREATE OR REPLACE VIEW query_api.okr_log_created_times WITH (security_barrier) AS
+SELECT source_key,record_id,created_at,evidence_snapshot_id FROM public.okr_log_created_times e
+WHERE EXISTS (SELECT FROM query_api.okr_logs l WHERE (l.source_key,l.record_id)=(e.source_key,e.record_id));
+
+CREATE OR REPLACE VIEW query_api.okr_log_krs WITH (security_barrier) AS
+SELECT snapshot_id,log_id,kr_id,position FROM public.okr_log_krs k
+WHERE EXISTS (SELECT FROM query_api.okr_logs l WHERE (l.snapshot_id,l.record_id)=(k.snapshot_id,k.log_id));
+
+CREATE OR REPLACE VIEW query_api.okr_snapshots WITH (security_barrier) AS
+SELECT snapshot_id,source_key,source_scope,observed_at,read_started_at,NULL::text AS source_url FROM public.okr_snapshots
+WHERE snapshot_id IN (SELECT snapshot_id FROM query_api.active UNION ALL SELECT snapshot_id FROM query_api.okr_week_supplements);
+
+CREATE OR REPLACE VIEW query_api.okr_nodes WITH (security_barrier) AS
+SELECT snapshot_id,record_id,kind,title,owner,dept,status,progress,position,''::text AS period,
+  ''::text AS start_display,''::text AS end_display,''::text AS assistants,''::text AS measure,
+  ''::text AS baseline,''::text AS data_source,''::text AS description,''::text AS priority,''::text AS rating
+FROM public.okr_nodes n WHERE snapshot_id IN (SELECT snapshot_id FROM query_api.active)
+  OR (snapshot_id,record_id) IN (SELECT due_snapshot_id,kr_id FROM query_api.okr_week_krs
+    UNION ALL SELECT log_snapshot_id,kr_id FROM query_api.okr_week_update_hits);
+
+CREATE OR REPLACE VIEW query_api.okr_edges WITH (security_barrier) AS
+SELECT snapshot_id,parent_id,child_id,parent_kind,child_kind,parent_position,child_position
+FROM query_api.active JOIN public.okr_edges USING(snapshot_id);
+
+CREATE OR REPLACE VIEW query_api.okr_node_people WITH (security_barrier) AS
+SELECT snapshot_id,node_id,role,position,person_id,display_name FROM public.okr_node_people n
+WHERE role='owner' AND ((snapshot_id,node_id) IN (SELECT snapshot_id,record_id FROM query_api.okr_nodes)
+  OR EXISTS(SELECT FROM public.reports r JOIN query_api.published p ON r.id=p.report_id
+    JOIN public.report_page_krs k USING(report_id) WHERE r.snapshot_id=n.snapshot_id AND k.kr_id=n.node_id));
+
+CREATE OR REPLACE VIEW query_api.published_reports WITH (security_barrier) AS
+SELECT r.id,r.snapshot_id,p.week_version_id FROM query_api.published p JOIN public.reports r ON r.id=p.report_id;
+
+CREATE OR REPLACE VIEW query_api.report_focus_edits WITH (security_barrier) AS
+SELECT after_report_id,p.report_id AS original_report_id FROM public.report_focus_edits e
+JOIN query_api.published a ON a.report_id=e.after_report_id
+LEFT JOIN query_api.published p ON p.report_id=e.original_report_id;
+
+CREATE OR REPLACE VIEW query_api.report_pages WITH (security_barrier) AS
+SELECT p.report_id,jsonb_strip_nulls(jsonb_build_object('start',run->>'start','end',run->>'end',
+    'statuses',run->'statuses','weekVersionId',p.week_version_id,'contentSnapshotId',p.update_id)) AS run,
+  jsonb_build_object('extractedAt',r.metadata->>'extractedAt') AS metadata,
+  CASE WHEN p.stats IS NOT NULL THEN jsonb_build_object('total',s.total,'filled',s.filled,'missing',s.missing,
+    'rate',s.rate,'logCount',p.stats->'logCount') END AS stats,
+  (SELECT jsonb_agg(jsonb_build_object('name',v->>'name','filled',v->'filled','total',v->'total'))
+     FROM jsonb_array_elements(r.owners) AS x(v)) AS owners,
+  CASE WHEN r.meeting_focus IS NOT NULL THEN
+    (SELECT jsonb_object_agg(category,coalesce((SELECT jsonb_agg(jsonb_build_object(
+      'text',v->>'text','manual',v->'manual','krIds',coalesce(v->'krIds','[]'),'evidenceIds',coalesce(v->'evidenceIds','[]')))
+      FROM jsonb_array_elements(r.meeting_focus->category) x(v) WHERE jsonb_typeof(v->'text')='string'),'[]'))
+      FROM unnest(ARRAY['risks','changes','resources','missing']) c(category)) END AS meeting_focus,
+  '[]'::jsonb AS focus
+FROM query_api.published p JOIN public.report_pages r USING(report_id) JOIN query_api.statistics s USING(report_id);
+
+CREATE OR REPLACE VIEW query_api.report_page_krs WITH (security_barrier) AS
+SELECT k.report_id,k.position,k.filled,k.kr_id,
+  (SELECT jsonb_object_agg(key,value) FROM jsonb_each(node)
+    WHERE key IN ('id','type','title','status','progress','owner','dept','objectiveIds','parentResultIds')
+      OR (p.week_version_id IS NOT NULL AND key IN ('period','start','end','shared','children',
+        'assistants','measure','baseline','dataSource','description','priority','rating'))) AS node,
+  CASE WHEN k.filled THEN jsonb_build_object('krId',kr_id,'summary',analysis->>'summary','evidenceIds',analysis->'evidenceIds',
+    'signals',jsonb_build_object('risk',analysis#>>'{signals,risk}','conflict',analysis#>>'{signals,conflict}',
+      'delay',analysis#>>'{signals,delay}','resources',analysis#>>'{signals,resources}')) END AS analysis,
+  CASE WHEN jsonb_typeof(reported_progress)='number' THEN reported_progress END AS reported_progress,
+  CASE WHEN p.week_version_id IS NULL AND k.filled THEN
+    (SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('recordId',v->>'recordId','body',v->>'body',
+      'author',v->>'author','date',v->>'date','krIds',v->'krIds','filledAt',v->>'filledAt',
+      'reportedProgress',v->'reportedProgress'))),'[]') FROM jsonb_array_elements(k.legacy_logs) AS x(v)
+      WHERE jsonb_typeof(v->'recordId')='string' AND jsonb_typeof(v->'body')='string') END AS legacy_logs
+FROM query_api.published p JOIN public.report_page_krs k USING(report_id) WHERE k.kr_id=k.node->>'id';
+
+CREATE OR REPLACE VIEW query_api.report_reconciliations WITH (security_barrier) AS
+SELECT report_id,week_version_id,'friday'::text AS classification FROM query_api.published WHERE week_version_id IS NOT NULL;
+
+CREATE OR REPLACE VIEW query_api.publications WITH (security_barrier) AS
+SELECT report_id,published_at AS created_at,true AS reviewer_id FROM query_api.published;
+
+CREATE OR REPLACE VIEW query_api.legacy_report_releases WITH (security_barrier) AS
+SELECT report_id,published_at FROM query_api.published WHERE week_version_id IS NULL;
+
 -- Recheck effective privileges at connection time as well as during provisioning.
 CREATE OR REPLACE VIEW query_api.isolated WITH (security_barrier) AS
 SELECT NOT EXISTS (
@@ -323,7 +513,8 @@ SELECT NOT EXISTS (
           has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
           OR has_any_column_privilege(r.oid,c.oid,'UPDATE,INSERT,REFERENCES')
           OR (rolname='okr_query' AND has_any_column_privilege(r.oid,c.oid,'SELECT') AND NOT (
-            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','analysis','focus','progress','isolated')
+            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','analysis','focus','progress','progress_logs','isolated',
+              'sync_schedule','app_state','okr_week_rules','week_releases','okr_week_versions','okr_week_krs','okr_week_hits','okr_week_logs','okr_week_updates','okr_week_update_hits','okr_week_supplements','okr_logs','okr_log_created_times','okr_log_krs','okr_snapshots','okr_nodes','okr_edges','okr_node_people','published_reports','report_focus_edits','report_pages','report_page_krs','report_reconciliations','publications','legacy_report_releases')
             AND c.relkind='v' AND c.relowner=to_regrole('okr_query_owner')
             AND coalesce(c.reloptions @> ARRAY['security_barrier=true'],false)
             AND NOT has_table_privilege(r.oid,c.oid,'SELECT WITH GRANT OPTION')))
@@ -334,6 +525,31 @@ SELECT NOT EXISTS (
 ) AS ok;
 
 GRANT USAGE ON SCHEMA query_api TO okr_query;
+GRANT SELECT ON query_api.progress_logs,query_api.sync_schedule,
+  query_api.app_state,
+  query_api.okr_week_rules,
+  query_api.week_releases,
+  query_api.okr_week_versions,
+  query_api.okr_week_krs,
+  query_api.okr_week_hits,
+  query_api.okr_week_logs,
+  query_api.okr_week_updates,
+  query_api.okr_week_update_hits,
+  query_api.okr_week_supplements,
+  query_api.okr_logs,
+  query_api.okr_log_created_times,
+  query_api.okr_log_krs,
+  query_api.okr_snapshots,
+  query_api.okr_nodes,
+  query_api.okr_edges,
+  query_api.okr_node_people,
+  query_api.published_reports,
+  query_api.report_focus_edits,
+  query_api.report_pages,
+  query_api.report_page_krs,
+  query_api.report_reconciliations,
+  query_api.publications,
+  query_api.legacy_report_releases TO okr_query;
 GRANT SELECT ON query_api.nodes,query_api.edges,query_api.people,query_api.statistics,
   query_api.filtered_statistics,query_api.logs,query_api.authors,query_api.analysis,query_api.focus,query_api.progress,query_api.isolated TO okr_query;
 RESET ROLE;

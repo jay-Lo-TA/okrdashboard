@@ -13,7 +13,7 @@ BEGIN
 
   -- A completed removal leaves the database and schema defaults hardened.
   IF reader IS NULL AND view_owner IS NULL AND api IS NULL THEN
-    IF to_regclass('public.schema_migrations') IS NULL OR to_regclass('public.query_week_counts') IS NOT NULL
+    IF to_regclass('public.schema_migrations') IS NULL OR to_regclass('public.query_week_counts') IS NOT NULL OR to_regclass('public.query_due') IS NOT NULL
       OR EXISTS (SELECT FROM pg_database d,aclexplode(coalesce(d.datacl,acldefault('d',d.datdba)))
         WHERE datname=current_database() AND grantee=0 AND privilege_type='TEMPORARY')
       OR EXISTS (SELECT FROM pg_namespace n,aclexplode(n.nspacl)
@@ -29,6 +29,37 @@ BEGIN
   IF (SELECT ok FROM query_api.isolated) IS NOT TRUE
   THEN RAISE EXCEPTION 'Check target permissions before removal'; END IF;
 
+  IF to_regclass('query_api.okr_week_krs') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT FROM pg_class c JOIN pg_class m ON m.relowner=c.relowner
+      WHERE c.oid=to_regclass('public.query_due') AND m.oid='public.schema_migrations'::regclass)
+    THEN RAISE EXCEPTION 'Check roster owner before removal'; END IF;
+    DROP VIEW query_api.progress_logs,query_api.sync_schedule,
+      query_api.app_state,
+      query_api.okr_week_rules,
+      query_api.week_releases,
+      query_api.okr_week_versions,
+      query_api.okr_week_krs,
+      query_api.okr_week_hits,
+      query_api.okr_week_logs,
+      query_api.okr_week_updates,
+      query_api.okr_week_update_hits,
+      query_api.okr_week_supplements,
+      query_api.okr_logs,
+      query_api.okr_log_created_times,
+      query_api.okr_log_krs,
+      query_api.okr_snapshots,
+      query_api.okr_nodes,
+      query_api.okr_edges,
+      query_api.okr_node_people,
+      query_api.published_reports,
+      query_api.report_focus_edits,
+      query_api.report_pages,
+      query_api.report_page_krs,
+      query_api.report_reconciliations,
+      query_api.publications,
+      query_api.legacy_report_releases;
+    DROP VIEW public.query_due;
+  END IF;
   IF to_regclass('query_api.filtered_statistics') IS NOT NULL THEN
     IF NOT EXISTS (SELECT FROM pg_class c JOIN pg_class m ON m.relowner=c.relowner
       WHERE c.oid=to_regclass('public.query_week_counts') AND m.oid='public.schema_migrations'::regclass)

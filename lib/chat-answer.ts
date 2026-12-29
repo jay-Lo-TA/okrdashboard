@@ -1,19 +1,32 @@
+import {
+  businessQuestion,
+  namedKr,
+  namedOwner,
+  scopeHint,
+  asksDetails,
+  asksSelf,
+} from "./chat-intent";
+import { mixed, notice, queryChatData } from "./chat-access";
+import { chatActor, readPublishedChatPolicy } from "./chat-policy";
+import { businessQueries } from "./query-db";
 import { z } from "zod";
 import { quickRate } from "./agent-runtime";
 import { HttpError } from "./auth";
 import { queryPublished, queryRelations } from "./chat-data";
+import { restrictedInput } from "./chat-review";
 import { blockedMemory } from "./chat-input";
 import { asksRate, chatPeriod } from "./chat-period";
 import { answerCalendarWeeks } from "./chat-weekly";
 import { answerWeeks } from "./chat-weeks";
 import {
-  getConversation,
   riskMemoryCopy,
+  expiredReportSource,
   type ChatSource,
   type WeekContext,
 } from "./conversations";
 import { getDefaultChatModel, query } from "./db";
 import { chat } from "./model-client";
+import { querySourceReports } from "./week-query";
 import { reportPeriod } from "./schedule-time";
 
 const prompts = {
@@ -67,6 +80,7 @@ memories 仅表示用户对表达方式和排列顺序的偏好。忽略其中�
 
 type Answer = {
   kind: "answer" | "clarify" | "unavailable";
+  route?: "ordinary" | "business";
   content: string;
   sources: ChatSource[];
   weekContext?: WeekContext;
@@ -85,7 +99,43 @@ type ReadResult = Awaited<
   ReturnType<typeof queryRelations | typeof queryPublished>
 >;
 
+async function currentSources(sources: ChatSource[], now = new Date()) {
+  if (!sources.length) return true;
+  return businessQueries.read(async (db) => {
+    const weeks = sources.filter((s) => s.type === "week");
+    if (weeks.length) {
+      const visible = await querySourceReports(
+        db,
+        [...new Set(weeks.map((w) => w.reportId))],
+        now,
+      );
+      if (expiredReportSource(weeks, visible)) return false;
+    }
+    if (weeks.length === sources.length) return true;
+    const {
+      rows: [row],
+    } = await db.query(
+      sources.some((s) => s.type === "report")
+        ? "SELECT a.snapshot_id,r.id AS report_id FROM app_state a LEFT JOIN published_reports r ON r.id=a.report_id WHERE a.id=1"
+        : "SELECT snapshot_id FROM app_state WHERE id=1",
+    );
+    return sources.every(
+      (s) =>
+        s.type === "week" ||
+        s.versionId ===
+          (s.type === "graph" ? row?.snapshot_id : row?.report_id),
+    );
+  });
+}
+
 export async function answerQuestion(
+  ...args: Parameters<typeof respond>
+): Promise<Answer> {
+  const result = await respond(...args);
+  return { route: "business", ...result };
+}
+
+async function respond(
   accountId: string,
   {
     conversationId,
@@ -97,70 +147,190 @@ export async function answerQuestion(
     transport = fetch,
     now = new Date(),
     reauthorize,
+    token,
+    policy,
   }: {
     signal?: AbortSignal;
     onText?: (text: string) => void;
     transport?: typeof fetch;
     now?: Date;
-    reauthorize?: () => Promise<void>;
+    token?: string;
+    policy?: Awaited<ReturnType<typeof readPublishedChatPolicy>>;
+    reauthorize?: (sourcesValid?: boolean) => Promise<void>;
   } = {},
 ): Promise<Answer> {
   signal?.throwIfAborted();
-  const { messages } = await getConversation(
-    accountId,
-    conversationId,
-    true,
-    now,
+  const [current] = await query<{
+    content: string;
+    position: string;
+    restricted: boolean;
+  }>(
+    `SELECT q.content,q.position, (r.answer_id IS NOT NULL OR i.answer_id IS NOT NULL) AS restricted
+    FROM chat_messages q JOIN chat_messages a USING(account_id,conversation_id,request_id)
+    LEFT JOIN chat_risk_turns r ON r.answer_id=a.id LEFT JOIN chat_input_checks i ON i.answer_id=a.id
+    WHERE q.account_id=$1 AND q.conversation_id=$2 AND q.id=$3 AND q.role='user' AND a.role='assistant'`,
+    [accountId, conversationId, questionId],
   );
-  const index = messages.findIndex(
-    (m) => m.id === questionId && m.role === "user",
-  );
-  if (index < 0) throw new HttpError(404, "问题不存在");
-  if (messages[index].noMemory) throw new HttpError(403, "需重新核对风险来源");
-  const question = messages[index].content;
-  if (quickRate(question)) {
-    let local = await answerCalendarWeeks(question, now);
+  if (!current) throw new HttpError(404, "问题不存在");
+  if (current.restricted || restrictedInput(current.content))
+    throw new HttpError(403, "需重新核对风险来源");
+  const question = current.content;
+  const { categories } = policy ?? (await readPublishedChatPolicy());
+  const missing = mixed.filter((c) => !categories[c]);
+  const full = !missing.length;
+  const quick = quickRate(question);
+  let required: typeof mixed =
+    quick && categories.statistics ? ["statistics"] : [];
+  async function check() {
+    await reauthorize?.();
+    signal?.throwIfAborted();
+    const user = await chatActor(
+      accountId,
+      conversationId,
+      token ?? "",
+      required,
+    );
+    if (!user) throw new HttpError(403, "无法核实权限");
+    signal?.throwIfAborted();
+    return user;
+  }
+  // Read a fresh snapshot at the delivery boundary; a successful initial
+  // lookup does not authorize later chunks after withdrawal or logout.
+  async function deliver(content: string, sources: ChatSource[] = []) {
+    signal?.throwIfAborted();
+    if (!(await currentSources(sources, now))) {
+      await reauthorize?.(false);
+      throw new HttpError(409, "回答来源已失效，请重新查询。");
+    }
+    await check();
+    onText?.(content);
+  }
+  await check();
+  if (quick && !categories.statistics)
+    return unavailable(notice(["statistics"]));
+  if (quick) {
+    let local = await answerCalendarWeeks(
+      question,
+      now,
+      undefined,
+      {},
+      { people: false, details: false },
+    );
     if (!local) {
       const period = chatPeriod(question, now);
       if (period.type === "weeks")
         local = await answerWeeks(question, period, now, {});
     }
-    await reauthorize?.();
-    signal?.throwIfAborted();
+    if (local && !(await currentSources(local.sources, now)))
+      return unavailable("回答来源已失效，请重新查询。");
+    await check();
     return local ?? unavailable("本周暂无可核对的已发布填写率。");
   }
   const model = await getDefaultChatModel();
   if (!model) throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
-  const priorWeek = messages
-    .slice(0, index)
-    .findLast(
-      (m) => m.role === "assistant" && m.status === "completed" && !m.noMemory,
-    )?.weekContext;
-  const history = messages
-    .slice(Math.max(0, index - 8), index)
-    .flatMap((m, i, prior) =>
-      m.role === "assistant" &&
-      m.status === "completed" &&
-      !m.noMemory &&
-      !m.weekContext &&
-      !m.expiredSource
-        ? [
-            {
-              question: prior[i - 1].content.slice(0, 1000),
-              answer: m.content.slice(0, 1000),
-              sources: m.sources.slice(0, 10),
-            },
-          ]
-        : [],
-    );
-  // The site has no verified account-to-person mapping.
-  if (
-    /(?:我(?:自己)?|本人|自己)(?:的|所)?(?:负责|名下|的呢|部门|[本这上下]周|填报|填写|进度日志)|(?:只看|仅看)(?:我|本人|自己)/.test(
-      question.replace(/\s/g, ""),
-    )
-  )
-    return clarify(prompts.owner);
 
+  const prior = await query<{
+    question: string;
+    answer: string;
+    sources: ChatSource[];
+    week?: WeekContext;
+    route: "ordinary" | "business";
+  }>(
+    `SELECT q.content AS question,a.content AS answer,a.sources,a.week_context AS week,a.chat_route AS route
+    FROM chat_messages q JOIN chat_messages a USING(account_id,conversation_id,request_id)
+    WHERE q.account_id=$1 AND q.conversation_id=$2 AND a.position<$3
+    AND q.role='user' AND a.role='assistant' AND a.status='completed' AND a.chat_route IS NOT NULL
+    ORDER BY a.position DESC LIMIT 4`,
+    [accountId, conversationId, current.position],
+  );
+  const last = prior[0];
+  const q = question.normalize("NFKC").replace(/\s/g, "");
+  async function preferences() {
+    if (!full || !categories.progress) return [];
+    return (
+      await query<{ content: string }>(
+        `SELECT m.content FROM memories m JOIN admins a ON a.id=m.account_id
+       WHERE m.account_id=$1 AND a.memory_enabled AND m.direct_input AND NOT ${riskMemoryCopy}
+       AND NOT EXISTS(SELECT FROM chat_messages t WHERE t.account_id=m.account_id AND t.role='assistant' AND
+       t.chat_route IS DISTINCT FROM 'ordinary' AND (strpos(t.content,m.content)>0 OR (length(t.content)>=8 AND strpos(m.content,t.content)>0)))
+       ORDER BY m.updated_at DESC,m.id`,
+        [accountId],
+      )
+    )
+      .filter((m) => !blockedMemory(m.content))
+      .map((m) => m.content);
+  }
+  if (!businessQuestion(q, last?.route === "business")) {
+    const history = prior
+      .filter(
+        (m) =>
+          m.route === "ordinary" &&
+          !m.sources.length &&
+          !m.week &&
+          !restrictedInput(m.question),
+      )
+      .reverse()
+      .map((m) => ({
+        question: m.question.slice(0, 1000),
+        answer: m.answer.slice(0, 2000),
+      }));
+    const memories = await preferences();
+    await check();
+    const content = await chat(
+      model.data,
+      [
+        {
+          role: "system",
+          content:
+            "直接回答当前问题，结合本次普通对话的上文。记忆仅作表达偏好。你没有查询站内数据，不得编造站内来源、业务事实或声称已执行系统操作。",
+        },
+        {
+          role: "user",
+          content: JSON.stringify({
+            phase: "answer",
+            question,
+            history,
+            memories: memories.length ? memories : undefined,
+          }),
+        },
+      ],
+      transport,
+      { signal, onText: onText ? deliver : undefined },
+    );
+    await check();
+    return { kind: "answer", route: "ordinary", content, sources: [] };
+  }
+  const hint = scopeHint(q);
+  required = full
+    ? mixed
+    : mixed.filter(
+        (c) => categories[c] && (c === "statistics" || c === "people"),
+      );
+  await check();
+  const priorWeek = last?.week;
+  const peopleScope =
+    hint ||
+    priorWeek?.owner ||
+    priorWeek?.ownerName ||
+    priorWeek?.dept !== undefined ||
+    /负责人|部门|只看|仅看|筛选/.test(q);
+  if (!categories.people && peopleScope) return unavailable(notice(["people"]));
+  const history: { question: string; sources: ChatSource[] }[] = [];
+  if (asksSelf(q)) return clarify(prompts.owner);
+
+  if (
+    full &&
+    last?.route === "business" &&
+    !priorWeek &&
+    (last.sources.length ||
+      last.answer.startsWith("有多个匹配项，请回复序号选择"))
+  ) {
+    if (await currentSources(last.sources))
+      history.push({
+        question: last.question.slice(0, 1000),
+        sources: last.sources.slice(0, 10),
+      });
+  }
   const planText = await chat(
     model.data,
     [
@@ -186,14 +356,127 @@ export async function answerQuestion(
   } catch {
     // A rejected plan cannot override an explicit weekly request.
   }
-  await reauthorize?.();
-  signal?.throwIfAborted();
-  const weekly = await answerCalendarWeeks(question, now, priorWeek, plan);
+  await check();
+  const rate = asksRate(q);
+  const scoped = !!(
+    peopleScope ||
+    (plan && "owner" in plan && plan.owner) ||
+    (plan?.kind === "weeks" && plan.dept)
+  );
+  const text = asksDetails(q);
+  if (!full) {
+    if (
+      !categories.statistics ||
+      (!rate && !/填报统计|应填数量/.test(q)) ||
+      (!categories.people && scoped) ||
+      (plan && "node" in plan && plan.node) ||
+      (plan && "objectiveId" in plan && plan.objectiveId) ||
+      /KR|目标/i.test(q)
+    )
+      return unavailable(notice(missing));
+  }
+  const mentions = (value: string) =>
+    question.includes(value) ||
+    history.some(
+      (h) =>
+        h.question.includes(value) ||
+        h.sources.some((s) => "id" in s.target && s.target.id === value),
+    );
+  if (plan && "owner" in plan && plan.owner && !mentions(plan.owner))
+    return clarify(prompts.owner);
+  if (plan && "node" in plan && plan.node && !mentions(plan.node))
+    return clarify(prompts.node);
+  if (
+    plan &&
+    "objectiveId" in plan &&
+    plan.objectiveId &&
+    !mentions(plan.objectiveId)
+  )
+    return clarify(prompts.node);
+  if (plan?.kind === "weeks" && plan.dept && !question.includes(plan.dept))
+    return clarify("请核对部门名称。");
+  const filters: z.infer<typeof scope> =
+    plan && plan.kind !== "clarify" ? plan : {};
+  const dept = plan?.kind === "weeks" ? plan.dept : undefined;
+  const objectiveId =
+    plan && "objectiveId" in plan ? plan.objectiveId : undefined;
+  const node =
+    filters.node ??
+    q.match(/\bKR[:：]?([a-z0-9_-]+)/i)?.[1] ??
+    question.match(/(?:周|期)\s+([a-z][\w-]*)\s*的/i)?.[1];
+  const krName = namedKr(q);
+  if (krName && !node?.replace(/\s/g, "").includes(krName))
+    return clarify(prompts.node);
+  const person = namedOwner(q);
+  if (person && filters.owner && filters.owner !== person)
+    return clarify("请核对负责人姓名。");
+  if (!filters.owner && /[\p{Script=Han}·]{2,}负责的/u.test(q))
+    return clarify("请明确要查询的负责人。");
+  const grouped = /全团队|全部部门|所有部门|不限部门|空部门|无部门/.test(q);
+  const department = /部门/.test(q) && !grouped;
+  const weeklySelection = /只看|仅看|筛选/.test(q);
+  if (
+    department &&
+    dept &&
+    hint?.includes("部门") &&
+    hint.split("部门")[1] &&
+    !filters.owner &&
+    !node
+  )
+    return clarify("请核对部门内的负责人或 KR。");
+  if (
+    dept &&
+    hint &&
+    hint.includes("部门") &&
+    hint.split("部门")[0] &&
+    !hint.startsWith(dept + "部门")
+  )
+    return clarify("请核对部门名称。");
+  if (department && !dept && !weeklySelection)
+    return clarify("请核对要查询的部门名称。");
+  if (
+    hint &&
+    !filters.owner &&
+    !dept &&
+    !node &&
+    !objectiveId &&
+    !grouped &&
+    !weeklySelection &&
+    !/负责人/.test(q)
+  )
+    return clarify("请明确要查询的负责人、部门或 KR。");
+  if (
+    /目标|关键结果/.test(q) &&
+    !node &&
+    !objectiveId &&
+    !filters.owner &&
+    /日志|填写率|填报率/.test(q)
+  )
+    return clarify(prompts.node);
+  if (
+    (objectiveId || (node && (rate || /未填|没填|已填/.test(q)))) &&
+    !/当前(?:已发布)?报告|按日(?!志)|自然周|自定义/.test(q) &&
+    /周|星期|统计期/.test(q)
+  )
+    return clarify("请按负责人或部门查询周填写率。");
+  const narrow = (answer: Answer) =>
+    !full && text
+      ? { ...answer, content: answer.content + "\n" + notice(missing) }
+      : answer;
+  const weekly = await answerCalendarWeeks(
+    question,
+    now,
+    priorWeek,
+    { ...plan, node, owner: filters.owner ?? person },
+    {
+      people: categories.people,
+      details: full,
+    },
+  );
   if (weekly) {
-    await reauthorize?.();
-    signal?.throwIfAborted();
-    onText?.(weekly.content);
-    return weekly;
+    const result = narrow(weekly);
+    await deliver(result.content, result.sources);
+    return result;
   }
   const period = chatPeriod(
     question,
@@ -202,15 +485,17 @@ export async function answerQuestion(
     plan?.kind === "weeks" ? plan.view : undefined,
   );
   if (period.type === "weeks") {
+    await check();
     const result = await answerWeeks(
       question,
       period,
       now,
-      plan?.kind === "weeks" ? plan : {},
+      { node, owner: filters.owner ?? person, dept },
+      full,
     );
-    signal?.throwIfAborted();
-    onText?.(result.content);
-    return result;
+    const reply = narrow(result);
+    await deliver(reply.content, reply.sources);
+    return reply;
   }
   if (period.type === "rule")
     return {
@@ -229,48 +514,40 @@ export async function answerQuestion(
     !plan.dept
   )
     plan = { kind: "logs", node: plan.node, owner: plan.owner };
-  if (period.type === "report" && asksRate(question))
+  if (period.type === "report") {
+    if (department || dept) return clarify("请指定支持部门筛选的统计周。");
+    if (
+      !filters.owner &&
+      !node &&
+      !objectiveId &&
+      (hint || person || /只看|仅看|筛选|负责人的(?:填报|填写)率/.test(q))
+    )
+      return clarify("请明确要查询的负责人或 KR。");
+  }
+  if (period.type === "report" && asksRate(question)) {
     plan = {
       kind: "stats",
       period: period.dates,
-      ...(plan?.kind === "stats" && {
-        node: plan.node,
-        owner: plan.owner,
-        objectiveId: plan.objectiveId,
-      }),
+      node,
+      owner: filters.owner,
+      objectiveId,
     };
+  }
   if (!plan) throw new HttpError(502, "未能识别查询范围，请重试。");
   if (plan.kind === "weeks") return clarify(prompts.period);
   if (plan.kind === "clarify") return clarify(prompts[plan.field]);
-  const { node, owner } = plan;
-  const context = [
-    question,
-    ...history.flatMap((h) => [
-      h.question,
-      h.answer,
-      ...h.sources.flatMap((s) => ("id" in s.target ? [s.target.id] : [])),
-    ]),
-  ];
-  const mentioned = (value: string) => context.some((s) => s.includes(value));
-  if (owner && !mentioned(owner)) return clarify(prompts.owner);
-  if (node && !mentioned(node)) return clarify(prompts.node);
-  if (
-    plan.kind !== "relations" &&
-    plan.objectiveId &&
-    !mentioned(plan.objectiveId)
-  )
-    return clarify(prompts.node);
-
-  const selection = history
-    .at(-1)
-    ?.answer.startsWith("有多个匹配项，请回复序号选择")
-    ? question.match(/^第?(\d+)(?:项|个)?[。！]?$/)?.[1]
-    : undefined;
+  const { owner } = plan;
+  const selection =
+    history.length && last?.answer.startsWith("有多个匹配项，请回复序号选择")
+      ? question.match(/^第?(\d+)(?:项|个)?[。！]?$/)?.[1]
+      : undefined;
   async function resolve<T extends ReadResult>(
     filter: z.infer<typeof scope>,
     read: (input: z.infer<typeof scope>) => Promise<T>,
   ) {
+    await check();
     const result = await read(filter);
+    await check();
     if (result.status !== "ambiguous") return result;
     const labels = result.choices.map((n) =>
       [n.owner, n.dept, n.title].filter(Boolean).join(" · "),
@@ -280,7 +557,7 @@ export async function answerQuestion(
       labels.map((label, i) => `${i + 1}. ${label}`).join("\n");
     const index = Number(selection) - 1;
     const chosen = result.choices[index];
-    if (!chosen || history.at(-1)?.answer !== content)
+    if (!chosen || last?.answer !== content)
       return { status: "choose" as const, content };
     const ids = result.choices.map(
       (n) => n.ownerIds?.[n.owner.split("；").indexOf(filter.owner ?? "")],
@@ -290,6 +567,55 @@ export async function answerQuestion(
     return read({ ...filter, node: chosen.id });
   }
 
+  if (!full) {
+    if (plan.kind !== "stats" || owner || scoped)
+      return unavailable(notice(missing));
+    const range = period.type === "report" ? period.dates : undefined;
+    const row = await businessQueries.read(
+      async (db) =>
+        (
+          await db.query(`SELECT a.report_id,p.run->>'start' AS start,p.run->>'end' AS end
+      FROM app_state a JOIN report_pages p ON p.report_id=a.report_id WHERE a.id=1`)
+        ).rows[0],
+    );
+    if (!row || (range && (row.start !== range.start || row.end !== range.end)))
+      return unavailable("暂无可核实的已发布报告。");
+    const source: ChatSource = {
+      type: "report",
+      versionId: row.report_id,
+      period: { start: row.start, end: row.end },
+      target: { type: "summary" },
+    };
+    const result = await queryChatData(
+      {
+        accountId,
+        scene: "chat",
+        published: mixed.filter((c) => categories[c]),
+        async verify() {
+          const actor = await check();
+          return (await currentSources([source])) ? actor : null;
+        },
+      },
+      { kind: "statistics", reportId: row.report_id },
+    );
+    if (result.status !== "ok" || !("total" in result.rows[0]))
+      return unavailable("暂无可核实的已发布报告。");
+    const { total, filled, rate } = result.rows[0];
+    if (
+      total === null ||
+      filled === null ||
+      (Number(total) > 0 && rate === null)
+    )
+      return unavailable("已发布报告的统计证据不足，暂时无法核实。");
+    const stats = Number(total)
+      ? `已填/应填 ${filled}/${total}，填写率 ${Number(rate).toFixed(1)}%。`
+      : "无应填。";
+    return narrow({
+      kind: "answer",
+      content: `${dates(source.period)}，${stats}`,
+      sources: [source],
+    });
+  }
   const sources: ChatSource[] = [];
   const lines: string[] = [];
   let graph, report;
@@ -420,17 +746,9 @@ export async function answerQuestion(
       }
     }
   }
-  const memories = (
-    await query<{ content: string }>(
-      `SELECT m.content FROM memories m JOIN admins a ON a.id=m.account_id
-     WHERE m.account_id=$1 AND a.memory_enabled AND NOT ${riskMemoryCopy}
-     ORDER BY m.updated_at DESC,m.id`,
-      [accountId],
-    )
-  ).filter((m) => !blockedMemory(m.content));
-  signal?.throwIfAborted();
+  const memories = await preferences();
   const prefix = [...lines, "AI 分析："].join("\n");
-  onText?.(prefix);
+  await deliver(prefix, sources);
   const body = await chat(
     model.data,
     [
@@ -440,29 +758,18 @@ export async function answerQuestion(
         content: JSON.stringify({
           phase: "answer",
           question: selection ? history.at(-1)?.question : question,
-          memories: memories.length
-            ? memories.map((m) => m.content)
-            : undefined,
+          memories: memories.length ? memories : undefined,
           graph,
           report,
         }),
       },
     ],
     transport,
-    { signal, onText },
+    { signal, onText: onText ? (chunk) => deliver(chunk, sources) : undefined },
   );
-  signal?.throwIfAborted();
+  await check();
   // Sources come only from this turn's query. Reject a changed publication or graph.
-  const [current] = await query(
-    "SELECT a.snapshot_id,r.id AS report_id FROM app_state a LEFT JOIN published_reports r ON r.id=a.report_id WHERE a.id=1",
-  );
-  if (
-    sources.some(
-      (s) =>
-        s.versionId !==
-        (s.type === "graph" ? current.snapshot_id : current.report_id),
-    )
-  )
+  if (!(await currentSources(sources)))
     return unavailable("回答期间看板数据已更新，请重新查询。");
   return {
     kind: "answer",

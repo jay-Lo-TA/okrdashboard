@@ -145,7 +145,7 @@ const fields = {
 
 // Free text can quote other evidence. Select a narrower projection in SQL
 // where possible. A report-wide roster of hits also discloses coverage.
-const mixed: Category[] = [
+export const mixed: Category[] = [
   "nodes",
   "relations",
   "people",
@@ -223,7 +223,7 @@ function plan(r: Request, enabled: Set<Category>) {
   }
 }
 
-function notice(categories: Category[]) {
+export function notice(categories: Category[]) {
   return categories.map((c) => labels[c]).join("、") + "未开放。";
 }
 
