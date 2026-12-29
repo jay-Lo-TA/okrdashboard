@@ -4,7 +4,9 @@ import { readFile, stat } from "node:fs/promises";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { Client } from "pg";
+import { queryChatData, type ChatAccess } from "../lib/chat-access";
 import { queryBusiness } from "../lib/query-db";
+import { queryWeekRange } from "../lib/week-query";
 import { applyMigrations } from "../lib/migrations";
 import { writeSnapshot } from "../lib/okr-snapshot";
 import { backfillReports } from "../lib/report-backfill";
@@ -254,6 +256,7 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           views.map((v) => v.relname),
           [
             ...Object.keys(columns),
+            "filtered_statistics",
             "isolated",
             "active",
             "published",
@@ -266,6 +269,29 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           if (!["active", "published", "log_details"].includes(v.relname))
             assert.match(v.relacl, /okr_query=r\//);
         }
+        for (const role of ["okr_query", "okr_query_owner"])
+          assert.equal(
+            (
+              await admin.query(
+                "SELECT has_any_column_privilege($1,'public.okr_week_krs','SELECT') AS allowed",
+                [role],
+              )
+            ).rows[0].allowed,
+            false,
+          );
+        const groups = await reader.query(
+          "SELECT * FROM query_api.filtered_statistics",
+        );
+        assert.deepEqual(
+          groups.fields.map((f) => f.name),
+          ["report_id", "owner_key", "dept", "total", "filled"],
+        );
+        assert.ok(groups.rows.length);
+        assert.ok(
+          groups.rows.every((row) =>
+            releases.some((r) => r.reportId === row.report_id),
+          ),
+        );
         assert.deepEqual(
           (
             await reader.query(`SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
@@ -376,6 +402,91 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           ).rows,
           before.rows,
         );
+      });
+      await t.test("受限检索按版本与授权选择列", async (sub) => {
+        const accountId = fixture.admin.accountId;
+        const access: ChatAccess = {
+          scene: "risk",
+          accountId,
+          published: [
+            "nodes",
+            "relations",
+            "people",
+            "statistics",
+            "logs",
+            "analysis",
+            "progress",
+          ],
+          async verify() {
+            return { id: accountId, role: "admin" };
+          },
+        };
+        const graph = { snapshotId, nodeId: "A" };
+        const preview = { kind: "progress", ...graph, reportId } as const;
+        const report = { reportId: published };
+        for (const request of [
+          { kind: "node", ...graph },
+          { kind: "relations", ...graph },
+          { kind: "people", ...graph },
+          { kind: "people", snapshotId, owner: "p1" },
+          { kind: "people", snapshotId, dept: "研发" },
+          { kind: "statistics", ...report },
+          { kind: "logs", ...report },
+          { kind: "authors", ...report },
+          { kind: "analysis", ...report },
+          { kind: "focus", ...report },
+          preview,
+        ] as const) {
+          const result = await queryChatData(access, request);
+          assert.equal(result.status, "ok", request.kind);
+          sub.diagnostic(
+            request.kind +
+              " " +
+              result.rows.length +
+              " " +
+              Object.keys(result.rows[0]).join(" "),
+          );
+          if (request.kind === "statistics")
+            assert.deepEqual(
+              result.rows,
+              await queryBusiness("statistics", published),
+            );
+          if (request.kind === "progress")
+            assert.equal(result.source.versionId, reportId);
+        }
+        const reduced: ChatAccess = { ...access, published: ["nodes", "logs"] };
+        const node = await queryChatData(reduced, { kind: "node", ...graph });
+        assert.equal(node.status, "ok");
+        assert.deepEqual(Object.keys(node.rows[0]).sort(), [
+          "kind",
+          "observed_at",
+          "progress",
+          "record_id",
+          "snapshot_id",
+        ]);
+        const entry = await queryChatData(reduced, {
+          kind: "logs",
+          ...report,
+          logId: "log-2A",
+        });
+        assert.equal(entry.status, "ok");
+        assert.equal(entry.rows.length, 1);
+        assert.deepEqual(Object.keys(entry.rows[0]).sort(), [
+          "filled_at",
+          "kr_id",
+          "log_id",
+          "report_id",
+          "reported_progress",
+        ]);
+        // Simulate stale grants. Even a positive check cannot make another
+        // version satisfy the bound predicate or expose a draft as published.
+        for (const request of [
+          { ...preview, reportId: published },
+          { ...preview, snapshotId: randomUUID() },
+          { kind: "relations", ...graph, snapshotId: randomUUID() },
+          { kind: "logs", reportId },
+        ] as const)
+          assert.equal((await queryChatData(access, request)).status, "empty");
       });
       await t.test("批准列与发布版本、当前图谱、当期候选", async () => {
         for (const [name, fields] of Object.entries(columns)) {
@@ -761,6 +872,83 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           assert.deepEqual(observed, ["B,C", "B,C", "B,C", "B,C"]);
         },
       );
+      await t.test(
+        "人员支持兼属部门，统计仍按指定发布版的冻结名册和命中筛选",
+        async (sub) => {
+          // The active node moved after publication. Historical filters must
+          // follow the original roster even after the content revision above.
+          await app.query(
+            "UPDATE okr_nodes SET dept='研发；测试' WHERE snapshot_id=$1 AND record_id='A'",
+            [snapshotId],
+          );
+          const filters = [
+            { owner: "person:p1" },
+            { owner: "person:p3", dept: "研发" },
+            { dept: "测试" },
+            { dept: "研发" },
+            { dept: "" },
+            { owner: "unassigned" },
+            { owner: "unknown" },
+            { owner: "person:none" },
+            { owner: "person:p1", dept: "测试" },
+          ];
+          for (const role of ["admin", "member"] as const) {
+            const accountId = (role === "admin" ? fixture.admin : fixture.first)
+              .accountId;
+            const ctx: ChatAccess = {
+              accountId,
+              published: ["people", "statistics"],
+              scene: "chat",
+              async verify() {
+                return { id: accountId, role };
+              },
+            };
+            const people = await queryChatData(ctx, {
+              kind: "people",
+              snapshotId,
+              dept: "测试",
+            });
+            assert.equal(people.status, "ok");
+            assert.deepEqual(
+              people.rows.map((r) => "record_id" in r && r.record_id).sort(),
+              ["A", "B", "X"],
+            );
+            for (const filter of filters) {
+              const base = await queryWeekRange(
+                app,
+                { count: 4, ...filter },
+                new Date(),
+                [releases[2]],
+              );
+              const week = base.weeks.find(
+                (w) => w.status === "published" && w.reportId === published,
+              );
+              assert.ok(week?.status === "published" && week.stats);
+              const actual = await queryChatData(ctx, {
+                kind: "statistics",
+                reportId: published,
+                ...filter,
+              });
+              assert.equal(actual.status, "ok");
+              assert.deepEqual(actual.source.categories, [
+                "people",
+                "statistics",
+              ]);
+              assert.equal(actual.rows.length, 1);
+              const [row] = actual.rows;
+              assert.ok("total" in row);
+              assert.equal(row.week_version_id, releases[2].weekVersionId);
+              assert.deepEqual(Object.keys(row), columns.statistics.split(" "));
+              const values = [row.total, row.filled, row.missing, row.rate].map(
+                (n) => (n === null ? null : Number(n)),
+              );
+              const { total, filled, missing, rate } = week.stats;
+              assert.deepEqual(values, [total, filled, missing, rate]);
+              sub.diagnostic(JSON.stringify({ role, filter, values }));
+            }
+          }
+        },
+      );
       await t.test("重复迁移与授权、撤销、恢复", async () => {
         const before = await inventory();
         await admin.query(provision);
@@ -776,6 +964,14 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           "ROLLBACK; ALTER SCHEMA query_api OWNER TO okr_query_owner",
         );
         await admin.query(revoke);
+        assert.equal(
+          (
+            await admin.query(
+              "SELECT to_regclass('public.query_week_counts') AS counts",
+            )
+          ).rows[0].counts,
+          null,
+        );
         await assert.rejects(login("okr_query"), { code: "28000" });
         await assert.rejects(queryBusiness("nodes", "A"), {
           message: "业务检索暂不可用",

@@ -53,7 +53,35 @@ BEGIN
     EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %s REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',migrator);
   END IF;
   EXECUTE format('GRANT CONNECT ON DATABASE %I TO okr_query',current_database());
+
+  -- Use the migration owner's existing access for the aggregate. Neither
+  -- query role needs permission to read the frozen roster table.
+  IF to_regclass('public.query_week_counts') IS NOT NULL AND (
+    to_regclass('query_api.filtered_statistics') IS NULL OR
+    (SELECT relowner FROM pg_class WHERE oid=to_regclass('public.query_week_counts'))<>migrator)
+  THEN RAISE EXCEPTION 'Unexpected aggregate view'; END IF;
+  EXECUTE format('SET LOCAL ROLE %s',migrator);
 END $$;
+
+CREATE OR REPLACE VIEW public.query_week_counts WITH (security_barrier) AS
+WITH roster AS (
+  SELECT d.version_id,d.kr_id,
+    CASE WHEN p.node_id IS NULL THEN 'unassigned' ELSE coalesce('person:'||p.person_id,'unknown') END AS owner_key,
+    department.dept,EXISTS (SELECT FROM public.okr_week_hits h
+      WHERE h.version_id=d.version_id AND h.kr_id=d.kr_id) AS filled
+  FROM public.okr_week_krs d
+  JOIN public.okr_nodes n ON n.snapshot_id=d.due_snapshot_id AND n.record_id=d.kr_id
+  LEFT JOIN public.okr_node_people p ON p.snapshot_id=d.due_snapshot_id AND p.node_id=d.kr_id AND p.role='owner'
+  CROSS JOIN LATERAL unnest(CASE WHEN n.dept='' THEN ARRAY[''] ELSE string_to_array(n.dept,'；') END) AS department(dept)
+  WHERE EXISTS (SELECT FROM public.week_releases w WHERE w.week_version_id=d.version_id
+    AND w.period_end<=statement_timestamp() AND w.published_at<=statement_timestamp())
+)
+SELECT version_id,owner_key,dept,count(DISTINCT kr_id) AS total,
+  count(DISTINCT kr_id) FILTER (WHERE filled) AS filled
+FROM roster GROUP BY version_id,GROUPING SETS ((owner_key),(dept),(owner_key,dept));
+RESET ROLE;
+REVOKE ALL ON public.query_week_counts FROM PUBLIC;
+GRANT SELECT (version_id,owner_key,dept,total,filled) ON public.query_week_counts TO okr_query_owner;
 
 GRANT USAGE ON SCHEMA public TO okr_query_owner;
 GRANT SELECT (id,snapshot_id,report_id) ON public.app_state TO okr_query_owner;
@@ -138,6 +166,11 @@ SELECT report_id,week_version_id,period_start,period_end,published_at,
   CASE WHEN jsonb_typeof(stats->'missing')='number' THEN (stats->>'missing')::numeric END AS missing,
   CASE WHEN jsonb_typeof(stats->'rate')='number' THEN (stats->>'rate')::numeric END AS rate
 FROM query_api.published;
+
+CREATE OR REPLACE VIEW query_api.filtered_statistics WITH (security_barrier) AS
+SELECT p.report_id,g.owner_key,g.dept,g.total,g.filled
+FROM query_api.published p JOIN public.query_week_counts g ON g.version_id=p.week_version_id
+WHERE p.stats IS NOT NULL;
 
 CREATE OR REPLACE VIEW query_api.analysis WITH (security_barrier) AS
 SELECT report_id,kr_id,
@@ -290,7 +323,7 @@ SELECT NOT EXISTS (
           has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
           OR has_any_column_privilege(r.oid,c.oid,'UPDATE,INSERT,REFERENCES')
           OR (rolname='okr_query' AND has_any_column_privilege(r.oid,c.oid,'SELECT') AND NOT (
-            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','logs','authors','analysis','focus','progress','isolated')
+            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','analysis','focus','progress','isolated')
             AND c.relkind='v' AND c.relowner=to_regrole('okr_query_owner')
             AND coalesce(c.reloptions @> ARRAY['security_barrier=true'],false)
             AND NOT has_table_privilege(r.oid,c.oid,'SELECT WITH GRANT OPTION')))
@@ -302,7 +335,7 @@ SELECT NOT EXISTS (
 
 GRANT USAGE ON SCHEMA query_api TO okr_query;
 GRANT SELECT ON query_api.nodes,query_api.edges,query_api.people,query_api.statistics,
-  query_api.logs,query_api.authors,query_api.analysis,query_api.focus,query_api.progress,query_api.isolated TO okr_query;
+  query_api.filtered_statistics,query_api.logs,query_api.authors,query_api.analysis,query_api.focus,query_api.progress,query_api.isolated TO okr_query;
 RESET ROLE;
 DO $$
 BEGIN
