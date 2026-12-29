@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Account } from "./auth";
 import { queryBusiness } from "./query-db";
 
-const labels = {
+export const labels = {
   nodes: "OKR 目标与 KR",
   relations: "OKR 关系",
   people: "人员与组织",

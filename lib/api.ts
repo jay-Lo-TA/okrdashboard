@@ -2,6 +2,13 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { query, configuration, latest, transaction } from "./db";
 import {
+  previewChatPolicy,
+  publishChatPolicy,
+  readChatPolicy,
+  saveChatDraft,
+  testChatPolicy,
+} from "./chat-policy";
+import {
   cancelAccountChat,
   cancelSession,
   sendChat,
@@ -449,6 +456,18 @@ export async function handle(req: Request, parts: string[]) {
     if (!path.startsWith("admin/")) throw new HttpError(404, "接口不存在");
     const user = await admin(req);
     if (method !== "GET") checkOrigin(req);
+    if (path === "admin/chat-policy" && method === "GET")
+      return json(await readChatPolicy());
+    if (parts[1] === "chat-policy" && parts.length === 3 && method === "POST") {
+      const actor = { id: user.id, session: digest(cookie(req)) };
+      const input = await req.json().catch(() => null);
+      if (parts[2] === "draft") return json(await saveChatDraft(input, actor));
+      if (parts[2] === "test") return json(await testChatPolicy(input, actor));
+      if (parts[2] === "preview")
+        return json(await previewChatPolicy(input, actor));
+      if (parts[2] === "publish")
+        return json(await publishChatPolicy(input, actor));
+    }
     if (path === "admin/members" && method === "GET")
       return json(
         await query(
@@ -589,7 +608,9 @@ export async function handle(req: Request, parts: string[]) {
     if (path === "admin/models/default-chat" && method === "POST") {
       const { id } = z.object({ id: z.uuid() }).parse(await req.json());
       const [selected] = await query(
-        `UPDATE app_state SET chat_model_id=$1 WHERE id=1 AND EXISTS
+        `UPDATE app_state SET chat_model_id=$1,
+         chat_policy_trials=CASE WHEN chat_model_id=$1 THEN chat_policy_trials END
+         WHERE id=1 AND EXISTS
          (SELECT 1 FROM configurations WHERE id=$1 AND kind='model')
          RETURNING chat_model_id AS id`,
         [id],
