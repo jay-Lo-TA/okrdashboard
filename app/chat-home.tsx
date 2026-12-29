@@ -582,7 +582,7 @@ export function ChatHome({
           // A buffered response can arrive after another tab replaced the cookie.
           if (noMemory && !(await checkAccount(signal)))
             return fail("无法确认登录状态，请重试。");
-          user = { ...user, noMemory };
+          user = { ...user, content: event.question ?? user.content, noMemory };
           answer = {
             ...answer,
             status,

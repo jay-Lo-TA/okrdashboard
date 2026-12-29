@@ -154,7 +154,7 @@ export async function getConversation(
       );
     if (!verified.get(key) || answer.expiredSource) {
       prompt.content = "该问题涉及的来源已失效。";
-      answer.content = "这条回答的来源已失效，请重新查询。";
+      answer.content = "这条回答的来源已失效，请重新查询。其他话题请新建对话。";
       answer.expiredSource = "week";
       answer.sources = [];
       delete answer.agent;
@@ -268,10 +268,15 @@ export async function startQuestion(
         status: ChatMessage["status"];
         risk: RiskContext | null;
         fingerprint: string | null;
+        savedReply: string | null;
+        protectedTurn: boolean;
       }
     >(
       `SELECT q.conversation_id AS "conversationId",q.id AS "questionId",q.content,
-         a.id AS "answerId",a.status,a.attempt,r.context AS risk,i.fingerprint
+         a.id AS "answerId",a.status,a.attempt,r.context AS risk,i.fingerprint,
+         CASE WHEN i.answer_id IS NOT NULL THEN a.content END AS "savedReply",
+         EXISTS (SELECT 1 FROM chat_messages m JOIN chat_risk_turns t ON t.answer_id=m.id
+                 WHERE m.conversation_id=q.conversation_id AND m.account_id=q.account_id) AS "protectedTurn"
        FROM chat_messages q JOIN chat_messages a USING(account_id,conversation_id,request_id)
        LEFT JOIN chat_risk_turns r ON r.answer_id=a.id
        LEFT JOIN chat_input_checks i ON i.answer_id=a.id
@@ -323,7 +328,9 @@ export async function startQuestion(
     const blocked = privateRequest(content);
     const status = blocked ? ("completed" as const) : ("pending" as const);
     if (prior) {
-      if (blocked) {
+      const withheld =
+        blocked || !!prior.fingerprint || (deferReview && !prior.risk);
+      if (withheld) {
         // A failed turn may predate the input check. Never bind its raw title.
         await c.query(
           `UPDATE conversations c SET title='新对话' FROM chat_messages q
@@ -332,8 +339,14 @@ export async function startQuestion(
         );
         await c.query("UPDATE chat_messages SET content=$2 WHERE id=$1", [
           prior.questionId,
-          blockedQuestion,
+          blocked ? blockedQuestion : "",
         ]);
+        await c.query(
+          "INSERT INTO chat_input_checks(answer_id,fingerprint) VALUES($1,$2) ON CONFLICT DO NOTHING",
+          [prior.answerId, fingerprint()],
+        );
+      }
+      if (blocked) {
         await c.query(
           "UPDATE chat_messages SET status='completed',attempt=attempt+1,content=$2,sources='[]',week_context=NULL WHERE id=$1",
           [prior.answerId, blockedReply],
@@ -352,10 +365,6 @@ export async function startQuestion(
               },
             ],
           );
-        await c.query(
-          "INSERT INTO chat_input_checks(answer_id,fingerprint) VALUES($1,$2) ON CONFLICT DO NOTHING",
-          [prior.answerId, fingerprint()],
-        );
       } else {
         if (prior.risk)
           await c.query(
@@ -373,7 +382,8 @@ export async function startQuestion(
         ...prior,
         started: true,
         blocked,
-        withheld: !!prior.fingerprint || blocked,
+        savedReply: blocked ? blockedReply : null,
+        withheld,
         risk: blocked ? null : prior.risk,
         content: blocked ? blockedQuestion : content,
         attempt: prior.attempt + 1,
@@ -449,6 +459,8 @@ export async function startQuestion(
       attempt: 1,
       status,
       blocked,
+      protectedTurn: !!previous,
+      savedReply: blocked ? blockedReply : null,
       withheld,
       started: true,
     };
@@ -500,19 +512,24 @@ export async function finishAnswer(
         content: string;
         sources?: ChatSource[];
         weekContext?: WeekContext;
+        blocked?: boolean;
       }
     | { status: "failed" | "stopped"; content?: string }
   ) & { context?: RiskContext; agent?: RiskDisplay },
+  signal?: AbortSignal,
 ) {
   return transaction(async (c) => {
     const owner = [accountId, conversationId];
     if (!(await c.query(lockConversation, owner)).rowCount) return false;
+    if (result.status === "completed" && result.blocked && signal?.aborted)
+      result = { status: "stopped" };
     const sources = result.status === "completed" ? (result.sources ?? []) : [];
+    const blocked = result.status === "completed" ? result.blocked : undefined;
     const updated = await c.query(
       `UPDATE chat_messages SET status=$5,content=$6,sources=$7,week_context=$8
        WHERE account_id=$1 AND conversation_id=$2 AND id=$3 AND attempt=$4
          AND role='assistant' AND status='pending'
-         AND ($5<>'completed' OR NOT EXISTS (SELECT 1 FROM chat_input_checks WHERE answer_id=$3))`,
+         AND ($5<>'completed' OR $9::boolean = EXISTS (SELECT 1 FROM chat_input_checks WHERE answer_id=$3))`,
       [
         ...owner,
         answerId,
@@ -521,9 +538,18 @@ export async function finishAnswer(
         result.content ?? "",
         JSON.stringify(sources),
         result.status === "completed" ? (result.weekContext ?? null) : null,
+        !!blocked,
       ],
     );
     if (!updated.rowCount) return false;
+    if (blocked) {
+      await c.query(
+        `UPDATE chat_messages q SET content=$2 FROM chat_messages a
+        WHERE a.id=$1 AND q.request_id=a.request_id AND q.account_id=a.account_id
+        AND q.conversation_id=a.conversation_id AND q.role='user'`,
+        [answerId, blockedQuestion],
+      );
+    }
     if (result.context)
       await c.query(
         "UPDATE chat_risk_turns SET context=$2,display=$3 WHERE answer_id=$1",
