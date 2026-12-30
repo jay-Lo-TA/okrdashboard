@@ -3,10 +3,12 @@ import { z } from "zod";
 import { analyzeRisk, type RiskDisplay } from "./agent-risk";
 import { quickRate } from "./agent-runtime";
 import { cookie, currentAccount, getSession, HttpError } from "./auth";
-import { answerQuestion } from "./chat-answer";
+import { quotationScope, currentPreferences, scopeFor } from "./chat-history";
+import { answerQuestion, currentSources } from "./chat-answer";
 import { blockedQuestion, passwordHelp } from "./chat-input";
 import {
   type ChatCategories,
+  chatActor,
   readPublishedChatPolicy,
   reviewPublishedQuestion,
 } from "./chat-policy";
@@ -235,24 +237,58 @@ export async function sendChat(req: Request, accountId: string) {
           } else {
             if (turn.protectedTurn && !quickRate(turn.content))
               throw new Error("请新建对话");
+            const decision = turn.protectedTurn
+              ? scopeFor(policy)
+              : await quotationScope(
+                  accountId,
+                  turn.content,
+                  policy,
+                  turn.fingerprint && !turn.priorScope
+                    ? undefined
+                    : turn.priorScope,
+                );
+            const scope =
+              typeof decision === "string" ? scopeFor(policy) : decision;
+            async function authorized() {
+              return (
+                (await chatActor(
+                  accountId,
+                  conversationId,
+                  cookie(req),
+                  scope.required,
+                )) &&
+                (await currentPreferences(accountId, scope)) &&
+                (await currentSources(scope.sources, new Date(), scope.pins))
+              );
+            }
+            const refused =
+              typeof decision === "string"
+                ? decision
+                : !(await authorized())
+                  ? "无法引用该历史内容，请重新查询。"
+                  : undefined;
+            signal.throwIfAborted();
             const aborted = new Promise<never>((_, reject) =>
               signal.addEventListener("abort", () => reject(signal.reason), {
                 once: true,
               }),
             );
-            const reply = await Promise.race([
-              turn.protectedTurn
-                ? undefined
-                : chatPreflight.review(turn.content, signal, policy),
-              aborted,
-            ]);
+            const reply =
+              refused ??
+              (await Promise.race([
+                turn.protectedTurn
+                  ? undefined
+                  : chatPreflight.review(turn.content, signal, policy),
+                aborted,
+              ]));
             if ((await currentAccount(req))?.id !== accountId)
               controller.abort();
             signal.throwIfAborted();
             if (
               !reply &&
               turn.withheld &&
-              !(await acceptQuestion(accountId, turn, signal))
+              ((policy.rules.some((r) => r.enabled) && !(await authorized())) ||
+                !(await acceptQuestion(accountId, turn, signal, scope)))
             )
               controller.abort();
             signal.throwIfAborted();
@@ -263,6 +299,7 @@ export async function sendChat(req: Request, accountId: string) {
                   kind: "answer" as const,
                   content: help,
                   blocked: !!reply,
+                  reuse: reply ? undefined : scope,
                   sources: [],
                 }
               : {

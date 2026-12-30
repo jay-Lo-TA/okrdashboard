@@ -216,7 +216,9 @@ export function ChatHome({
   const listRequest = useRef<AbortController | null>(null);
   const loading = !!conversationId && !messages.length;
   const [draft, setDraft] = useState("");
-  const [memory, setMemory] = useState<{ suggestion?: string } | null>(null);
+  const [memory, setMemory] = useState<{
+    suggestion?: Pick<Message, "content" | "id">;
+  } | null>(null);
   const active = useRef<{
     controller: AbortController;
     started: boolean;
@@ -333,7 +335,8 @@ export function ChatHome({
       if (response.status === 401) return;
       if (!response.ok) throw new Error();
       const items = await response.json();
-      if (!request.signal.aborted) setConversations(items);
+      if (!request.signal.aborted && (await checkAccount(request.signal)))
+        setConversations(items);
     } catch {
       if (!request.signal.aborted) alert("无法加载历史对话，请刷新重试。");
     }
@@ -410,8 +413,7 @@ export function ChatHome({
         if (!response.ok) throw new Error();
         const { messages }: { messages: Message[] } = await response.json();
         if (signal.aborted) return;
-        if (messages.some((m) => m.noMemory) && !(await checkAccount(signal)))
-          throw new Error();
+        if (!(await checkAccount(signal))) throw new Error();
         setMessages(messages);
         if (messages.at(-1)?.status === "pending")
           timer = window.setTimeout(load, 1000);
@@ -510,7 +512,10 @@ export function ChatHome({
       const response = await sessionFetch("/api/chat", {
         method: "POST",
         signal: AbortSignal.any([signal, AbortSignal.timeout(190_000)]),
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-Chat-Account": account.id,
+        },
         body: JSON.stringify({
           requestId,
           conversationId,
@@ -528,6 +533,9 @@ export function ChatHome({
       for await (const event of chatEvents(response)) {
         if (signal.aborted || active.current !== generation) return;
         if (event.requestId && event.requestId !== requestId) continue;
+        // Another tab may have changed the cookie while this frame was buffered.
+        if (!(await checkAccount(signal)))
+          return fail("无法确认登录状态，请重试。");
         if (event.type === "start") {
           if (
             generation.started ||
@@ -579,9 +587,6 @@ export function ChatHome({
           const noMemory = event.noMemory || answer.noMemory;
           if (noMemory && expiredSource && turnId)
             return openConversation(turnId);
-          // A buffered response can arrive after another tab replaced the cookie.
-          if (noMemory && !(await checkAccount(signal)))
-            return fail("无法确认登录状态，请重试。");
           user = { ...user, content: event.question ?? user.content, noMemory };
           answer = {
             ...answer,
@@ -814,7 +819,14 @@ export function ChatHome({
                     <button
                       className="remember"
                       aria-haspopup="dialog"
-                      onClick={() => setMemory({ suggestion: message.content })}
+                      onClick={() =>
+                        setMemory({
+                          suggestion: {
+                            id: message.id,
+                            content: message.content,
+                          },
+                        })
+                      }
                     >
                       <Icon name="memory" />
                       记住这条
@@ -894,6 +906,7 @@ export function ChatHome({
       {memory && (
         <MemoryDialog
           suggestion={memory.suggestion}
+          accountId={account.id}
           checkAccount={checkAccount}
           onClose={() => setMemory(null)}
         />

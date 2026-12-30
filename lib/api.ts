@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { memoryScope, visibleMemories } from "./chat-history";
 import { blockedMemory } from "./chat-input";
 import { query, configuration, latest, transaction } from "./db";
 import {
+  readPublishedChatPolicy,
   previewChatPolicy,
   publishChatPolicy,
   readChatPolicy,
@@ -113,6 +115,7 @@ const reportPageInput = z.strictObject({
   limit: pageNumber.pipe(z.int().min(1).max(100)).default(100),
 });
 const memoryInput = z.strictObject({
+  messageId: z.uuid().optional(),
   content: z
     .string()
     .trim()
@@ -120,8 +123,10 @@ const memoryInput = z.strictObject({
     .max(500)
     .refine((s) => !s.includes("\0")),
 });
-async function memoryContent(req: Request, accountId: string) {
-  const { content } = memoryInput.parse(await req.json().catch(() => null));
+async function memoryContent(req: Request, accountId: string, editId?: string) {
+  const { content, messageId } = memoryInput.parse(
+    await req.json().catch(() => null),
+  );
   if (blockedMemory(content)) throw new HttpError(403, "该内容不能保存为记忆");
   // Compare withheld questions locally so a copied original never becomes a SQL argument.
   const checks = await query(
@@ -143,7 +148,16 @@ async function memoryContent(req: Request, accountId: string) {
     [accountId, content],
   );
   if (copy) throw new HttpError(403, "风险对话内容不能保存为记忆");
-  return content;
+  const { scope, stamp } = await memoryScope(
+    accountId,
+    content,
+    await readPublishedChatPolicy(),
+    messageId,
+    editId,
+  );
+  if ((await requireAccount(req)).id !== accountId)
+    throw new HttpError(401, "请重新登录");
+  return { content, scope, stamp };
 }
 function exposed(r: any) {
   if (!r) return null;
@@ -378,25 +392,30 @@ export async function handle(req: Request, parts: string[]) {
         });
       }
     }
+    const expected = req.headers.get("X-Chat-Account");
     if ((path === "chat" || path === "chat/stop") && method === "POST") {
       const user = await requireAccount(req);
       checkOrigin(req);
+      if (expected && expected !== user.id)
+        throw new HttpError(401, "登录已变更");
       if (path === "chat") return await sendChat(req, user.id);
       await stopChat(user.id, await req.json().catch(() => null));
       return json({ ok: true });
     }
     if (parts[0] === "memories") {
       const user = await requireAccount(req);
+      if (expected && expected !== user.id)
+        throw new HttpError(401, "登录已变更");
       if (method !== "GET") checkOrigin(req);
       if (parts.length === 1 && method === "GET") {
         const [state] = await query(
-          `SELECT memory_enabled AS enabled,
-             COALESCE((SELECT jsonb_agg(jsonb_build_object('id',id,'content',content)
-               ORDER BY updated_at DESC,id) FROM memories WHERE account_id=$1),'[]') AS memories
-           FROM admins WHERE id=$1`,
+          "SELECT memory_enabled AS enabled FROM admins WHERE id=$1",
           [user.id],
         );
-        return json(state);
+        const memories = await visibleMemories(user.id);
+        if ((await requireAccount(req)).id !== user.id)
+          throw new HttpError(401, "请重新登录");
+        return json({ ...state, memories });
       }
       if (parts.length === 1 && method === "PATCH") {
         const { enabled } = z
@@ -409,18 +428,20 @@ export async function handle(req: Request, parts: string[]) {
         return json({ enabled });
       }
       if (parts.length === 1 && method === "POST") {
-        const content = await memoryContent(req, user.id);
+        const { content, scope } = await memoryContent(req, user.id);
         const [memory] = await query(
-          `INSERT INTO memories(id,account_id,content,direct_input)
-           SELECT $2,id,$3,true FROM admins WHERE id=$1 AND memory_enabled FOR UPDATE
+          `INSERT INTO memories(id,account_id,content,direct_input,reuse_scope)
+           SELECT $2,id,$3,true,$4 FROM admins WHERE id=$1 AND memory_enabled FOR UPDATE
            RETURNING id,content`,
-          [user.id, randomUUID(), content],
+          [user.id, randomUUID(), content, scope],
         );
         if (!memory) throw new HttpError(409, "记忆已关闭，请先开启再添加");
         return json(memory, 201);
       }
       if (parts.length === 2 && (method === "PATCH" || method === "DELETE")) {
         const id = z.uuid().parse(parts[1]);
+        const edit =
+          method === "PATCH" ? await memoryContent(req, user.id, id) : null;
         const [memory] =
           method === "DELETE"
             ? await query(
@@ -428,9 +449,9 @@ export async function handle(req: Request, parts: string[]) {
                 [user.id, id],
               )
             : await query(
-                `UPDATE memories SET content=$3,updated_at=clock_timestamp()
-                 WHERE account_id=$1 AND id=$2 RETURNING id,content`,
-                [user.id, id, await memoryContent(req, user.id)],
+                `UPDATE memories SET content=$3,reuse_scope=$4,updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
+                 WHERE account_id=$1 AND id=$2 AND updated_at::text=$5 RETURNING id,content`,
+                [user.id, id, edit!.content, edit!.scope, edit!.stamp],
               );
         if (!memory) throw new HttpError(404, "记忆不存在");
         return json(method === "DELETE" ? { ok: true } : memory);
@@ -442,10 +463,18 @@ export async function handle(req: Request, parts: string[]) {
         return json(await listConversations(user.id));
       if (parts.length === 2) {
         const id = z.uuid().parse(parts[1]);
-        if (method === "GET")
-          return json(
-            await getConversation(user.id, id, false, new Date(), cookie(req)),
+        if (method === "GET") {
+          const detail = await getConversation(
+            user.id,
+            id,
+            false,
+            new Date(),
+            cookie(req),
           );
+          if ((await requireAccount(req)).id !== user.id)
+            throw new HttpError(401, "请重新登录");
+          return json(detail);
+        }
         if (method === "PATCH" || method === "DELETE") {
           checkOrigin(req);
           const rows =

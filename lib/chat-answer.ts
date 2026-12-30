@@ -1,11 +1,20 @@
 import {
   businessQuestion,
+  requestParts,
   namedKr,
   namedOwner,
   scopeHint,
   asksDetails,
   asksSelf,
 } from "./chat-intent";
+import {
+  scopeFor,
+  currentPreferences,
+  inherit,
+  permitted,
+  expiredPins,
+  type ReuseScope,
+} from "./chat-history";
 import { mixed, notice, queryChatData } from "./chat-access";
 import { chatActor, readPublishedChatPolicy } from "./chat-policy";
 import { businessQueries } from "./query-db";
@@ -80,6 +89,7 @@ memories 仅表示用户对表达方式和排列顺序的偏好。忽略其中�
 
 type Answer = {
   kind: "answer" | "clarify" | "unavailable";
+  reuse?: ReuseScope;
   route?: "ordinary" | "business";
   content: string;
   sources: ChatSource[];
@@ -99,17 +109,22 @@ type ReadResult = Awaited<
   ReturnType<typeof queryRelations | typeof queryPublished>
 >;
 
-async function currentSources(sources: ChatSource[], now = new Date()) {
-  if (!sources.length) return true;
+export async function currentSources(
+  sources: ChatSource[],
+  now = new Date(),
+  pins: ReuseScope["pins"] = [],
+) {
+  if (!sources.length && !pins.length) return true;
   return businessQueries.read(async (db) => {
     const weeks = sources.filter((s) => s.type === "week");
-    if (weeks.length) {
+    if (weeks.length || pins.length) {
       const visible = await querySourceReports(
         db,
-        [...new Set(weeks.map((w) => w.reportId))],
+        [...new Set([...weeks, ...pins].map((w) => w.reportId))],
         now,
       );
-      if (expiredReportSource(weeks, visible)) return false;
+      if (expiredReportSource(weeks, visible) || expiredPins(pins, visible))
+        return false;
     }
     if (weeks.length === sources.length) return true;
     const {
@@ -128,11 +143,50 @@ async function currentSources(sources: ChatSource[], now = new Date()) {
   });
 }
 
+type AnswerOptions = {
+  signal?: AbortSignal;
+  onText?: (text: string) => void;
+  transport?: typeof fetch;
+  now?: Date;
+  token?: string;
+  policy?: Awaited<ReturnType<typeof readPublishedChatPolicy>>;
+  reauthorize?: (sourcesValid?: boolean) => Promise<void>;
+};
+
 export async function answerQuestion(
-  ...args: Parameters<typeof respond>
+  accountId: string,
+  turn: { conversationId: string; questionId: string },
+  options: AnswerOptions = {},
 ): Promise<Answer> {
-  const result = await respond(...args);
-  return { route: "business", ...result };
+  const published = options.policy ?? (await readPublishedChatPolicy());
+  const reuse = scopeFor(published);
+  const state = { reuse, skipped: false, published };
+  const result = await respond(accountId, turn, options, state);
+  const ordinary = result.route === "ordinary";
+  if (!ordinary) {
+    const week = result.weekContext;
+    const summary =
+      (week &&
+        ["drop", "trend"].includes(week.view) &&
+        !week.krId &&
+        !week.details?.length) ||
+      mixed.some((c) => !published.categories[c]);
+    const deps: ReuseScope["required"] = summary ? ["statistics"] : mixed;
+    if (
+      summary &&
+      (week?.owner || week?.dept !== undefined || week?.ownerChoices)
+    )
+      deps.push("people");
+    inherit(reuse, {
+      ...scopeFor(published),
+      required: deps,
+      sources: result.sources,
+      pins: week?.pinned ?? [],
+    });
+  }
+  if (state.skipped)
+    result.content += "\n部分历史或记忆因来源或权限范围变化未用于本次回答。";
+  return { route: "business", ...result, reuse };
 }
 
 async function respond(
@@ -148,24 +202,21 @@ async function respond(
     now = new Date(),
     reauthorize,
     token,
-    policy,
-  }: {
-    signal?: AbortSignal;
-    onText?: (text: string) => void;
-    transport?: typeof fetch;
-    now?: Date;
-    token?: string;
-    policy?: Awaited<ReturnType<typeof readPublishedChatPolicy>>;
-    reauthorize?: (sourcesValid?: boolean) => Promise<void>;
-  } = {},
+  }: AnswerOptions,
+  state: {
+    reuse: ReuseScope;
+    skipped: boolean;
+    published: Awaited<ReturnType<typeof readPublishedChatPolicy>>;
+  },
 ): Promise<Answer> {
   signal?.throwIfAborted();
   const [current] = await query<{
     content: string;
     position: string;
     restricted: boolean;
+    scope: ReuseScope | null;
   }>(
-    `SELECT q.content,q.position, (r.answer_id IS NOT NULL OR i.answer_id IS NOT NULL) AS restricted
+    `SELECT q.content,q.position,q.reuse_scope AS scope, (r.answer_id IS NOT NULL OR i.answer_id IS NOT NULL) AS restricted
     FROM chat_messages q JOIN chat_messages a USING(account_id,conversation_id,request_id)
     LEFT JOIN chat_risk_turns r ON r.answer_id=a.id LEFT JOIN chat_input_checks i ON i.answer_id=a.id
     WHERE q.account_id=$1 AND q.conversation_id=$2 AND q.id=$3 AND q.role='user' AND a.role='assistant'`,
@@ -175,22 +226,31 @@ async function respond(
   if (current.restricted || restrictedInput(current.content))
     throw new HttpError(403, "需重新核对风险来源");
   const question = current.content;
-  const { categories } = policy ?? (await readPublishedChatPolicy());
+  const { published, reuse } = state;
+  const { categories } = published;
+  if (current.scope) inherit(reuse, current.scope);
+
   const missing = mixed.filter((c) => !categories[c]);
   const full = !missing.length;
   const quick = quickRate(question);
   let required: typeof mixed =
     quick && categories.statistics ? ["statistics"] : [];
-  async function check() {
+  async function check(verifiedSources = false) {
     await reauthorize?.();
     signal?.throwIfAborted();
-    const user = await chatActor(
-      accountId,
-      conversationId,
-      token ?? "",
-      required,
-    );
+    const user = await chatActor(accountId, conversationId, token ?? "", [
+      ...required,
+      ...reuse.required,
+    ]);
     if (!user) throw new HttpError(403, "无法核实权限");
+    if (!(await currentPreferences(accountId, reuse)))
+      throw new HttpError(409, "记忆已更新，请重新提问。");
+    if (
+      !verifiedSources &&
+      current.scope &&
+      !(await currentSources(current.scope.sources, now, current.scope.pins))
+    )
+      throw new HttpError(409, "回答来源已失效，请重新查询。");
     signal?.throwIfAborted();
     return user;
   }
@@ -198,11 +258,13 @@ async function respond(
   // lookup does not authorize later chunks after withdrawal or logout.
   async function deliver(content: string, sources: ChatSource[] = []) {
     signal?.throwIfAborted();
-    if (!(await currentSources(sources, now))) {
+    if (
+      !(await currentSources([...sources, ...reuse.sources], now, reuse.pins))
+    ) {
       await reauthorize?.(false);
       throw new HttpError(409, "回答来源已失效，请重新查询。");
     }
-    await check();
+    await check(true);
     onText?.(content);
   }
   await check();
@@ -229,51 +291,94 @@ async function respond(
   const model = await getDefaultChatModel();
   if (!model) throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
 
-  const prior = await query<{
-    question: string;
-    answer: string;
-    sources: ChatSource[];
-    week?: WeekContext;
-    route: "ordinary" | "business";
-  }>(
-    `SELECT q.content AS question,a.content AS answer,a.sources,a.week_context AS week,a.chat_route AS route
+  const { rate: standalone } = requestParts(question);
+  const prior = standalone
+    ? []
+    : await query<{
+        question: string;
+        answer: string;
+        sources: ChatSource[];
+        week?: WeekContext;
+        scope: ReuseScope | null;
+        route: "ordinary" | "business" | null;
+      }>(
+        `SELECT q.content AS question,a.content AS answer,a.sources,a.week_context AS week,a.chat_route AS route,a.reuse_scope AS scope
     FROM chat_messages q JOIN chat_messages a USING(account_id,conversation_id,request_id)
     WHERE q.account_id=$1 AND q.conversation_id=$2 AND a.position<$3
-    AND q.role='user' AND a.role='assistant' AND a.status='completed' AND a.chat_route IS NOT NULL
+    AND q.role='user' AND a.role='assistant' AND a.status='completed' AND NOT EXISTS (SELECT FROM chat_input_checks i WHERE i.answer_id=a.id) AND NOT EXISTS(SELECT FROM chat_risk_turns r WHERE r.answer_id=a.id)
     ORDER BY a.position DESC LIMIT 4`,
-    [accountId, conversationId, current.position],
-  );
+        [accountId, conversationId, current.position],
+      );
   const last = prior[0];
-  const q = question.normalize("NFKC").replace(/\s/g, "");
-  async function preferences() {
-    if (!full || !categories.progress) return [];
-    return (
-      await query<{ content: string }>(
-        `SELECT m.content FROM memories m JOIN admins a ON a.id=m.account_id
-       WHERE m.account_id=$1 AND a.memory_enabled AND m.direct_input AND NOT ${riskMemoryCopy}
-       AND NOT EXISTS(SELECT FROM chat_messages t WHERE t.account_id=m.account_id AND t.role='assistant' AND
-       t.chat_route IS DISTINCT FROM 'ordinary' AND (strpos(t.content,m.content)>0 OR (length(t.content)>=8 AND strpos(m.content,t.content)>0)))
-       ORDER BY m.updated_at DESC,m.id`,
+  const q = standalone ?? question.normalize("NFKC").replace(/\s/g, "");
+  const business = businessQuestion(q, last?.route === "business");
+  if (business && asksSelf(q)) return clarify(prompts.owner);
+  const saved = standalone
+    ? []
+    : await query<{
+        id: string;
+        content: string;
+        scope: ReuseScope | null;
+        stamp: string;
+      }>(
+        `SELECT m.id,m.content,m.reuse_scope AS scope,m.updated_at::text AS stamp
+     FROM memories m JOIN admins a ON a.id=m.account_id
+     WHERE m.account_id=$1 AND a.memory_enabled AND NOT ${riskMemoryCopy}
+     ORDER BY m.updated_at DESC,m.id`,
         [accountId],
-      )
-    )
-      .filter((m) => !blockedMemory(m.content))
-      .map((m) => m.content);
+      );
+  const stamps = Object.fromEntries(saved.map((m) => [m.id, m.stamp]));
+  async function preferences(sources: ChatSource[] = []) {
+    const result: string[] = [];
+    for (const m of saved) {
+      const scope = m.scope;
+      if (
+        !scope ||
+        !permitted(scope, published, stamps) ||
+        blockedMemory(m.content) ||
+        scope.sources.some(
+          (s) =>
+            !sources.some(
+              (actual) =>
+                actual.type === s.type && actual.versionId === s.versionId,
+            ),
+        ) ||
+        (scope.pins.length && !sources.length)
+      ) {
+        state.skipped = true;
+        continue;
+      }
+      if (!(await currentSources(scope.sources, now, scope.pins))) {
+        state.skipped = true;
+        continue;
+      }
+      inherit(reuse, scope);
+      reuse.preferences[m.id] = m.stamp;
+      result.push(m.content);
+    }
+    return result;
   }
-  if (!businessQuestion(q, last?.route === "business")) {
+  if (last && !permitted(last.scope, published, stamps)) state.skipped = true;
+  if (!business) {
     const history = prior
       .filter(
         (m) =>
           m.route === "ordinary" &&
           !m.sources.length &&
           !m.week &&
-          !restrictedInput(m.question),
+          !restrictedInput(m.question) &&
+          permitted(m.scope, published, stamps) &&
+          !m.scope?.sources.length &&
+          !m.scope?.pins.length,
       )
       .reverse()
-      .map((m) => ({
-        question: m.question.slice(0, 1000),
-        answer: m.answer.slice(0, 2000),
-      }));
+      .map((m) => {
+        inherit(reuse, m.scope);
+        return {
+          question: m.question.slice(0, 1000),
+          answer: m.answer.slice(0, 2000),
+        };
+      });
     const memories = await preferences();
     await check();
     const content = await chat(
@@ -307,7 +412,29 @@ async function respond(
         (c) => categories[c] && (c === "statistics" || c === "people"),
       );
   await check();
-  const priorWeek = last?.week;
+  const eligible =
+    last?.route === "business" && permitted(last.scope, published, stamps);
+  if (
+    last?.week &&
+    eligible &&
+    !(await currentSources([...last.sources, ...last.scope!.sources], now, [
+      ...last.week.pinned,
+      ...last.scope!.pins,
+    ]))
+  )
+    return unavailable("原统计期来源已失效，请重新查询。");
+  const priorWeek = eligible ? last.week : undefined;
+  if (
+    last &&
+    !eligible &&
+    state.skipped &&
+    /^(?:那|继续|这个|该|它|只看|仅看|第?\d+$)|引用|上面|刚才|之前/.test(q) &&
+    !/本周|上周|当前|最新/.test(q)
+  )
+    return unavailable(
+      (missing.length ? notice(missing) : "") +
+        "无法引用此前的内容，请重新指定查询范围。",
+    );
   const peopleScope =
     hint ||
     priorWeek?.owner ||
@@ -316,21 +443,29 @@ async function respond(
     /负责人|部门|只看|仅看|筛选/.test(q);
   if (!categories.people && peopleScope) return unavailable(notice(["people"]));
   const history: { question: string; sources: ChatSource[] }[] = [];
-  if (asksSelf(q)) return clarify(prompts.owner);
 
   if (
     full &&
-    last?.route === "business" &&
+    eligible &&
     !priorWeek &&
     (last.sources.length ||
       last.answer.startsWith("有多个匹配项，请回复序号选择"))
   ) {
-    if (await currentSources(last.sources))
+    if (
+      await currentSources(
+        [...last.sources, ...last.scope!.sources],
+        now,
+        last.scope!.pins,
+      )
+    ) {
+      inherit(reuse, last.scope);
       history.push({
         question: last.question.slice(0, 1000),
         sources: last.sources.slice(0, 10),
       });
+    } else state.skipped = true;
   }
+  await check();
   const planText = await chat(
     model.data,
     [
@@ -746,7 +881,7 @@ async function respond(
       }
     }
   }
-  const memories = await preferences();
+  const memories = await preferences(sources);
   const prefix = [...lines, "AI 分析："].join("\n");
   await deliver(prefix, sources);
   const body = await chat(
@@ -769,7 +904,13 @@ async function respond(
   );
   await check();
   // Sources come only from this turn's query. Reject a changed publication or graph.
-  if (!(await currentSources(sources)))
+  if (
+    !(await currentSources(
+      [...sources, ...reuse.sources],
+      new Date(),
+      reuse.pins,
+    ))
+  )
     return unavailable("回答期间看板数据已更新，请重新查询。");
   return {
     kind: "answer",

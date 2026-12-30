@@ -814,3 +814,61 @@ test("周来源固定发布与筛选，返回原消息，换号、伪造和撤�
     await db.query("COMMIT");
   }
 });
+
+test("缩小范围后保留本人的回答和来源链接，编辑记忆与粘贴不向模型提供原文", async ({
+  page,
+  baseURL,
+}) => {
+  await registerMember(page.request, baseURL!, "history-" + randomUUID());
+  const {
+    rows: [{ chat_policy: policy }],
+  } = await db.query("SELECT chat_policy FROM app_state WHERE id=1");
+  await page.goto("/");
+  const links = await ask(page, "共享 KR 的日志和路径");
+  const answer = page.locator(".assistant").last();
+  await expect(answer).toContainText(published);
+  await answer.getByRole("button", { name: "记住这条" }).click();
+  const editor = page.getByLabel("记忆内容");
+  await expect(editor).toHaveValue(new RegExp("公开日志"));
+  await editor.fill("公开日志：进度延期");
+  const request = page.waitForRequest(
+    (r) => r.url().endsWith("/api/memories") && r.method() === "POST",
+  );
+  await page.getByRole("button", { name: "确认保存" }).click();
+  expect((await request).postDataJSON().messageId).toBe(
+    (await answer.getAttribute("id"))!.slice("message-".length),
+  );
+  await expect(page.getByRole("dialog")).toContainText("已保存");
+  await page.getByRole("button", { name: "关闭记忆管理" }).click();
+  try {
+    await db.query("UPDATE app_state SET chat_policy=$1", [
+      {
+        ...policy,
+        version: policy.version + 1,
+        categories: { ...policy.categories, logs: false },
+      },
+    ]);
+    await page.reload();
+    await expect(answer).toContainText(published);
+    calls.length = 0;
+    await links.last().click();
+    await expect(page.locator("#report-kr-k1")).toBeFocused();
+    await page.getByRole("link", { name: "返回对话" }).click();
+    await expect(answer).toContainText(published);
+    expect(calls).toEqual([]);
+    const question = page.getByLabel("提问");
+    await question.fill("请引用：" + published);
+    await question.press("Enter");
+    await expect(answer).toContainText("无法引用");
+    expect(calls).toEqual([]);
+    await page.getByRole("button", { name: "新建对话" }).click();
+    await question.fill("安排读书计划");
+    await question.press("Enter");
+    await expect(answer).toContainText("个人回答");
+    expect(calls.map((c) => c.phase)).toEqual(["answer"]);
+    expect(JSON.stringify(calls)).not.toContain("公开日志");
+    await expect(answer).not.toContainText("公开日志");
+  } finally {
+    await db.query("UPDATE app_state SET chat_policy=$1", [policy]);
+  }
+});

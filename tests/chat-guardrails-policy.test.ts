@@ -132,6 +132,8 @@ test("全员策略草稿、试测与发布", async (t) => {
         "030_chat_policy.sql",
         "031_chat_input.sql",
         "032_chat_routes.sql",
+        "033_chat_reuse.sql",
+        "034_chat_memory_matches.sql",
       ]);
       assert.deepEqual(await migrate(db), []);
       const { policyReview, readPublishedChatPolicy } =

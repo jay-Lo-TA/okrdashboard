@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { sessionFetch } from "../public/session.js";
 
-type Memory = { id: string; content: string };
+type Memory = { id: string; content: string; expired?: boolean };
 type Settings = { enabled: boolean; memories: Memory[] };
 type Draft = Memory & { fromChat?: boolean };
 
 export function MemoryDialog({
   suggestion,
+  accountId,
   checkAccount,
   onClose,
 }: {
-  suggestion?: string;
+  suggestion?: Memory;
+  accountId: string;
   checkAccount: (signal: AbortSignal) => Promise<boolean>;
   onClose: () => void;
 }) {
@@ -18,7 +20,9 @@ export function MemoryDialog({
   const active = useRef<AbortController | null>(null);
   const [settings, setSettings] = useState<Settings>();
   const [draft, setDraft] = useState<Draft | undefined>(
-    suggestion ? { id: "", content: suggestion, fromChat: true } : undefined,
+    suggestion
+      ? { id: "", content: suggestion.content, fromChat: true }
+      : undefined,
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -39,7 +43,7 @@ export function MemoryDialog({
   async function request(
     method: "GET" | "POST" | "PATCH" | "DELETE",
     id = "",
-    data?: { content: string } | { enabled: boolean },
+    data?: { content: string; messageId?: string } | { enabled: boolean },
   ) {
     if (active.current && !active.current.signal.aborted) return;
     const controller = new AbortController();
@@ -55,17 +59,24 @@ export function MemoryDialog({
         {
           method,
           signal,
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-Chat-Account": accountId,
+          },
           body: JSON.stringify(data),
         },
       );
+      if (response.status === 403) {
+        setError("该内容不能保存为记忆。");
+        return;
+      }
       if (response.status === 409 && settings) {
         setSettings({ ...settings, enabled: false });
         return;
       }
       if (!response.ok) throw new Error();
       const result = await response.json();
-      if (signal.aborted) return;
+      if (signal.aborted || !(await checkAccount(signal))) return;
       if (method === "GET") {
         setSettings(result);
       } else if (settings) {
@@ -138,7 +149,7 @@ export function MemoryDialog({
             {content.length > 500
               ? "请将内容缩短至 500 个字符以内。"
               : settings.enabled
-                ? "确认后，这条记忆可用于之后的对话。"
+                ? "确认后保存到个人记忆。仅在来源有效且当前范围允许时用于回答。"
                 : "记忆已关闭，重新开启后才会使用修改后的内容。"}
           </p>
           <div className="memory-actions">
@@ -154,7 +165,10 @@ export function MemoryDialog({
               className="primary"
               disabled={busy || !content || content.length > 500}
               onClick={() =>
-                request(draft.id ? "PATCH" : "POST", draft.id, { content })
+                request(draft.id ? "PATCH" : "POST", draft.id, {
+                  content,
+                  messageId: draft.fromChat ? suggestion?.id : undefined,
+                })
               }
             >
               {busy ? "保存中…" : "确认保存"}
@@ -177,7 +191,7 @@ export function MemoryDialog({
           </div>
           <p>
             {settings.enabled
-              ? "回答时会参考你在这里保存的偏好。"
+              ? "回答时只参考当前允许的偏好。来源不明或权限收窄时，相关记忆会暂停使用。"
               : "记忆已关闭，回答时不再参考记忆，也无法新增。使用上方开关重新开启。"}
           </p>
           <div className="memory-row">
@@ -196,7 +210,7 @@ export function MemoryDialog({
               <span>{item.content}</span>
               <button
                 aria-label="编辑记忆"
-                disabled={busy}
+                disabled={busy || item.expired}
                 onClick={() => edit(item)}
               >
                 编辑
