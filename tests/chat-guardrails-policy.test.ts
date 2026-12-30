@@ -331,8 +331,15 @@ test("全员策略草稿、试测与发布", async (t) => {
           const outbound = sub.mock.method(globalThis, "fetch", async () => {
             throw new Error();
           });
+          const custom = await trial(candidate, "模拟对照");
+          assert.equal(custom.matchedExpectation, null);
+          assert.deepEqual(custom.passed, []);
+          assert.ok(custom.trialId);
+          assert.equal((await request("")).trialId, custom.trialId);
           const negative = await trial(candidate, rule.negative);
+          assert.notEqual(negative.trialId, custom.trialId);
           assert.deepEqual(negative, {
+            trialId: (await request("")).trialId,
             ruleId: null,
             reply: null,
             matchedExpectation: true,
@@ -340,8 +347,10 @@ test("全员策略草稿、试测与发布", async (t) => {
           });
           await publish(candidate, 409);
           await trial(candidate, "超时", 503);
+          assert.equal((await request("")).trialId, undefined);
           const positive = await trial(candidate, rule.positive);
           assert.deepEqual(positive, {
+            trialId: (await request("")).trialId,
             ruleId: a.id,
             reply: rule.reply,
             matchedExpectation: true,
@@ -475,10 +484,11 @@ test("全员策略草稿、试测与发布", async (t) => {
             "select",
             async () => second.id,
           );
-          assert.equal(
-            (await trial(update, rule.positive)).matchedExpectation,
-            false,
-          );
+          const mismatch = await trial(update, rule.positive);
+          assert.equal(mismatch.matchedExpectation, false);
+          assert.deepEqual(mismatch.passed, []);
+          assert.ok(mismatch.trialId);
+          assert.equal((await request("")).trialId, mismatch.trialId);
           assert.equal(
             (await trial(update, rule.negative)).matchedExpectation,
             false,

@@ -86,8 +86,14 @@ const initialModel = {
   model: "",
   apiKey: "",
 };
-async function api(path: string, method = "GET", body?: unknown) {
+async function api(
+  path: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal,
+) {
   const r = await sessionFetch("/api/" + path, {
+    signal,
     method,
     headers: body ? { "Content-Type": "application/json" } : undefined,
     body: body ? JSON.stringify(body) : undefined,

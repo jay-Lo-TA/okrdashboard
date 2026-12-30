@@ -1,14 +1,25 @@
 import { useEffect, useRef, useState } from "react";
+import { policyRetryKey } from "../../public/session.js";
+import {
+  ruleChanges,
+  RuleEditor,
+  TopicRules,
+  type RuleInput,
+  type Trial,
+} from "./chat-topic-rules";
 import type {
   ChatCategories,
   previewChatPolicy,
   readChatPolicy,
 } from "../../lib/chat-policy";
 
-type Policy = Awaited<ReturnType<typeof readChatPolicy>>;
+type Policy = Awaited<ReturnType<typeof readChatPolicy>> & {
+  restartFrom?: string;
+};
 type Preview = Awaited<ReturnType<typeof previewChatPolicy>>;
 type Category = keyof ChatCategories;
 const path = "admin/chat-policy";
+const cancelled = "已取消确认，未提交发布。";
 const options = {
   nodes: ["OKR 目标与 KR", "目标和关键结果的名称、内容、状态与看板进度"],
   relations: ["OKR 关系", "支撑路径与上下游关联"],
@@ -40,13 +51,58 @@ function impact(values: ChatCategories) {
   );
 }
 
+type Api = <T>(
+  path: string,
+  method?: string,
+  body?: unknown,
+  signal?: AbortSignal,
+) => Promise<T>;
+
+// A delayed denial can only discard the requesting account's marker.
+function clearDeniedRetry(accountId: string, error: unknown) {
+  if (error instanceof Error && "status" in error && error.status === 403) {
+    try {
+      sessionStorage.removeItem(policyRetryKey(accountId));
+    } catch {
+      // Preserve the permission error when browser storage is unavailable.
+    }
+  }
+}
+
+async function loadPolicy(api: Api, accountId: string): Promise<Policy> {
+  const signal = AbortSignal.timeout(20000);
+  const current = await api<Policy>(path, "GET", undefined, signal);
+  const account = await api<{ id: string }>(
+    "admin/session",
+    "GET",
+    undefined,
+    signal,
+  );
+  if (account.id !== accountId)
+    throw Object.assign(new Error("登录账号已更换，请刷新管理后台。"), {
+      status: 403,
+    });
+  // A failed write may leave the previous trial intact. Suppress only
+  // that exact completion in this tab, never a newer server result.
+  if (
+    current.trialId &&
+    sessionStorage.getItem(policyRetryKey(accountId)) === current.trialId
+  )
+    return { ...current, passed: [], restartFrom: current.trialId };
+  return current;
+}
+
 export function ChatAccessSettings({
   api,
   accountId,
 }: {
-  api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+  api: Api;
   accountId: string;
 }) {
+  const [topics, setTopics] = useState(false);
+  const [editing, setEditing] = useState<number>();
+  const [trial, setTrial] = useState<Trial>();
+  const editButton = useRef<HTMLButtonElement>(null);
   const [policy, setPolicy] = useState<Policy>();
   const [values, setValues] = useState<ChatCategories>();
   const [preview, setPreview] = useState<Preview>();
@@ -60,26 +116,19 @@ export function ChatAccessSettings({
 
   useEffect(() => {
     let active = true;
-    api<Policy>(path)
-      .then(async (result) => {
-        if (attempt && active) {
-          const account = await api<{ id: string }>("admin/session");
-          if (!active) return;
-          if (account.id !== accountId) {
-            setError("登录账号已更换，请刷新管理后台。");
-            return;
-          }
-        }
+    loadPolicy(api, accountId)
+      .then((result) => {
         if (!active) return;
         setValues(result.draft.categories);
         setPolicy(result);
       })
       .catch((e) => {
         if (!active) return;
+        clearDeniedRetry(accountId, e);
         setError(
           e?.status === 403
             ? "当前账号没有管理员权限，请检查登录账号。"
-            : "数据访问权限加载失败，当前版本和草稿尚未核实，请重新加载。",
+            : "会话设置加载失败，当前版本和草稿尚未核实，请重新加载。",
         );
       });
     return () => {
@@ -94,10 +143,11 @@ export function ChatAccessSettings({
       if (modal.scrollHeight > modal.clientHeight)
         modal.querySelector("h3")?.focus();
       else modal.querySelector("button")?.focus();
-    } else if (error || message) feedback.current?.focus();
+    } else if (message === cancelled) previewButton.current?.focus();
+    else if (error || message) feedback.current?.focus();
   }, [preview, error, message]);
 
-  const heading = <h2>数据访问权限</h2>;
+  const heading = <h2>{topics ? "话题与意图限制" : "数据访问权限"}</h2>;
   const failure = error && (
     <div className="notice error">
       <p role="alert" tabIndex={-1} ref={feedback}>
@@ -107,6 +157,8 @@ export function ChatAccessSettings({
         className="secondary"
         onClick={() => {
           setPolicy(undefined);
+          setTrial(undefined);
+          setEditing(undefined);
           setError("");
           setAttempt(attempt + 1);
         }}
@@ -121,19 +173,32 @@ export function ChatAccessSettings({
         {heading}
         {failure || (
           <p role="status">
-            {busy === "发布" ? "正在核实发布结果…" : "正在加载数据访问权限…"}
+            {busy === "发布" ? "正在核实发布结果…" : "正在加载会话设置…"}
           </p>
         )}
       </section>
     );
 
-  const { draft, published } = policy;
+  const notification =
+    failure ||
+    (message && (
+      <p ref={feedback} role="status" tabIndex={-1} className="notice">
+        {message}
+      </p>
+    ));
+  const { draft, published, trialId, restartFrom } = policy;
   const base = { version: published.version, revision: draft.revision };
   const dirty = keys.some((k) => values[k] !== draft.categories[k]);
   const changed = keys.filter((k) => values[k] !== published.categories[k]);
-  const rulesChanged =
-    JSON.stringify(draft.rules) !== JSON.stringify(published.rules);
-  const ruleWarning = rulesChanged && (
+  const changes = ruleChanges(policy);
+  const rulesChanged = changes.length > 0;
+  const ready = (current: Policy) =>
+    changes.every(
+      ({ rule }) =>
+        current.passed.includes(rule.id + ":positive") &&
+        current.passed.includes(rule.id + ":negative"),
+    );
+  const ruleWarning = !topics && rulesChanged && (
     <p className="notice">
       草稿还包含话题与意图限制变更。保存会清除已有试测结果，须重新试测正反例并一并确认，不能在此单独发布。
     </p>
@@ -143,64 +208,192 @@ export function ChatAccessSettings({
     dialog.current?.close();
     setPreview(undefined);
     previewButton.current?.focus();
+    if (topics || rulesChanged) void run("取消");
   }
 
-  const run = async (action: "保存草稿" | "预览" | "发布") => {
+  const run = async (
+    action: "保存草稿" | "预览" | "发布" | "试测" | "取消" | "切换",
+    input?: RuleInput | string,
+  ) => {
     setBusy(action);
     setError("");
     setMessage("");
+    setTrial(undefined);
+    const post = <T,>(url: string, data: unknown) =>
+      api<T>(path + "/" + url, "POST", data, AbortSignal.timeout(20000));
+    let verifying = false;
+    const read = async () => {
+      verifying = true;
+      const current = await loadPolicy(api, accountId);
+      setPolicy(current);
+      setValues(current.draft.categories);
+      return current;
+    };
     try {
       if (action === "保存草稿") {
-        const next = await api<Policy["draft"]>(path + "/draft", "POST", {
+        const rules: RuleInput[] = [...draft.rules];
+        if (editing !== undefined && typeof input === "object")
+          rules[editing] = input;
+        const next = await post<Policy["draft"]>("draft", {
           ...base,
           categories: values,
-          rules: draft.rules,
+          rules,
         });
-        setPolicy({ published, draft: next, passed: [] });
-        setValues(next.categories);
-        setMessage("草稿已保存，当前生效配置未变。");
-      } else if (action === "预览") {
-        const next = await api<Preview>(path + "/preview", "POST", base);
+        setEditing(undefined);
+        const current = await read();
         if (
-          next.version !== base.version ||
-          next.revision !== base.revision ||
-          !next.changes.length
-        )
-          throw new Error();
-        setPreview(next);
-      } else if (preview && !rulesChanged) {
+          current.draft.revision !== next.revision ||
+          current.published.version !== base.version
+        ) {
+          setError("策略或草稿已更新，请核对最新内容。");
+          return;
+        }
+        setMessage(
+          "草稿已保存，当前生效配置未变。" +
+            (ruleChanges(current).length ? "请重新试测正反例。" : ""),
+        );
+      } else if (action === "发布" && preview) {
         // The server can commit even if the browser never gets a reply.
         setPolicy(undefined);
-        const next = await api<Policy["published"]>(path + "/publish", "POST", {
+        const next = await post<Policy["published"]>("publish", {
           version: preview.version,
           revision: preview.revision,
           confirm: true,
         });
+        const current = await read();
+        setPreview(undefined);
         if (
           next.version !== preview.version + 1 ||
-          keys.some((key) => next.categories[key] !== draft.categories[key])
-        )
-          throw new Error();
-        setPolicy({ published: next, draft, passed: [] });
-        setPreview(undefined);
+          current.published.version !== next.version ||
+          current.draft.revision !== preview.revision ||
+          JSON.stringify(current.published.rules) !==
+            JSON.stringify(draft.rules) ||
+          keys.some(
+            (key) =>
+              current.published.categories[key] !== draft.categories[key],
+          )
+        ) {
+          setError("策略或草稿已更新，请核对当前版本和草稿。");
+          return;
+        }
         setMessage("已发布 v" + next.version + "，下次提问起生效。");
+      } else {
+        if (action === "试测" && trialId)
+          sessionStorage.setItem(policyRetryKey(accountId), trialId);
+        const result =
+          action === "试测" && typeof input === "string"
+            ? await post<Trial>("test", {
+                ...base,
+                question: input,
+                restartFrom,
+              })
+            : undefined;
+        const next =
+          action === "预览" ? await post<Preview>("preview", base) : undefined;
+        const current = await read();
+        if (action === "切换") {
+          setTopics(!topics);
+          return;
+        }
+        if (
+          current.published.version !== base.version ||
+          current.draft.revision !== base.revision
+        ) {
+          setError("策略或草稿已更新，请核对最新内容。");
+          return;
+        }
+        if (action === "取消") {
+          if (topics && !ready(current))
+            setError("试测或模型已更新，请重新试测正反例。");
+          else setMessage(cancelled);
+          return;
+        }
+        if (
+          result &&
+          (!result.trialId ||
+            result.trialId !== current.trialId ||
+            JSON.stringify(result.passed) !== JSON.stringify(current.passed))
+        ) {
+          setError("本次试测结果已过期，请核对最新试测记录。");
+          return;
+        }
+        if (topics && next && !ready(current)) {
+          setError("试测或模型已更新，请重新试测正反例。");
+          return;
+        }
+        if (result && typeof input === "string")
+          setTrial({ ...result, question: input });
+        if (next) {
+          if (
+            next.version !== base.version ||
+            next.revision !== base.revision ||
+            next.changes.length !== changed.length ||
+            changed.some(
+              (key) =>
+                !next.changes.some(
+                  (c) =>
+                    c.key === key &&
+                    c.before === published.categories[key] &&
+                    c.after === draft.categories[key],
+                ),
+            )
+          )
+            throw new Error();
+          setPreview(next);
+        }
       }
     } catch (e) {
       setPreview(undefined);
-      if (e instanceof Error && "status" in e) {
-        if (e.status === 409 || e.status === 403) setPolicy(undefined);
-        setError(action + "失败，" + e.message);
+      const known = e instanceof Error && "status" in e;
+      const unknown =
+        "未能确认" + action + "结果，请重新加载核对当前版本和草稿。";
+      if (known && e.status === 403) {
+        clearDeniedRetry(accountId, e);
+        setPolicy(undefined);
+        setError(e.message);
+      } else if (
+        action === "发布" &&
+        known &&
+        e.status !== 400 &&
+        e.status !== 409
+      ) {
+        setPolicy(undefined);
+        setError(
+          unknown + (e.status === 503 ? "服务请求失败，" + e.message : ""),
+        );
+      } else if (verifying || !known) {
+        setPolicy(undefined);
+        setError(unknown);
+      } else if (action === "试测" && e.status === 503) {
+        try {
+          const current = await read();
+          if (current.passed.length) {
+            setPolicy(undefined);
+            setError("本次试测失败，另有试测记录，请重新加载核对。");
+          } else if (
+            current.published.version !== base.version ||
+            current.draft.revision !== base.revision
+          ) {
+            setError(
+              "本次试测失败，策略或草稿已更新，请核对最新修订并重新试测。",
+            );
+          } else setError(e.message);
+        } catch (readError) {
+          clearDeniedRetry(accountId, readError);
+          setPolicy(undefined);
+          setError(unknown);
+        }
       } else {
-        setError("未能确认" + action + "结果，请重新加载核对当前版本和草稿。");
+        if (topics || e.status === 409) setPolicy(undefined);
+        setError(action + "失败，" + e.message);
       }
     } finally {
       setBusy("");
     }
   };
 
-  return (
-    <section className="chat-access">
-      {heading}
+  const categoriesPanel = (
+    <>
       <p>
         全员使用同一套设置，仅能收窄 AI
         可用范围。开放后仍受个人原有业务权限和查询场景限制，高敏数据始终隔离。
@@ -243,12 +436,7 @@ export function ChatAccessSettings({
           );
         })}
         {ruleWarning}
-        {failure}
-        {message && (
-          <p ref={feedback} role="status" tabIndex={-1} className="notice">
-            {message}
-          </p>
-        )}
+        {notification}
         <div className="access-actions">
           <span role="status">
             {busy
@@ -275,6 +463,94 @@ export function ChatAccessSettings({
           </button>
         </div>
       </div>
+    </>
+  );
+
+  return (
+    <section className="chat-access">
+      <div className="policy-tabs">
+        <button
+          aria-pressed={!topics}
+          className={topics ? "secondary" : ""}
+          disabled={!!busy || editing !== undefined}
+          onClick={() => topics && void run("切换")}
+        >
+          数据访问权限
+        </button>
+        <button
+          aria-pressed={topics}
+          className={topics ? "" : "secondary"}
+          disabled={!!busy || dirty || editing !== undefined}
+          onClick={() => !topics && void run("切换")}
+        >
+          话题与意图限制
+        </button>
+      </div>
+      {heading}
+      {topics ? (
+        <div className="panel">
+          <div hidden={editing !== undefined}>
+            <TopicRules
+              policy={policy}
+              busy={!!busy}
+              trial={trial}
+              test={(question) => void run("试测", question)}
+              edit={(index, button) => {
+                editButton.current = button;
+                setEditing(index);
+                setTrial(undefined);
+                setMessage("");
+                setError("");
+              }}
+            />
+          </div>
+          {editing !== undefined ? (
+            <RuleEditor
+              rule={draft.rules[editing]}
+              busy={!!busy}
+              save={(rule) => void run("保存草稿", rule)}
+              cancel={() => {
+                setEditing(undefined);
+                requestAnimationFrame(() => editButton.current?.focus());
+              }}
+            />
+          ) : (
+            <>
+              {changed.length > 0 && (
+                <p className="notice">
+                  另有 {changed.length} 类数据权限变更，需在预览中一并确认。
+                </p>
+              )}
+              {restartFrom && (
+                <p className="notice">
+                  服务器保留了先前的记录，本次试测未核实。请重新试测正反例。
+                </p>
+              )}
+              {notification}
+              <div className="access-actions">
+                <span role="status">
+                  {busy
+                    ? busy + "中…"
+                    : !rulesChanged
+                      ? "草稿与当前规则一致"
+                      : ready(policy)
+                        ? "变更规则的正反例已通过"
+                        : "请试测所有变更规则的正反例。更换模型后需重新试测。"}
+                </span>
+                <button
+                  ref={previewButton}
+                  disabled={!!busy || !rulesChanged || !ready(policy)}
+                  onClick={() => void run("预览")}
+                >
+                  预览并发布
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
+        categoriesPanel
+      )}
       {preview && (
         <dialog
           ref={dialog}
@@ -285,12 +561,27 @@ export function ChatAccessSettings({
           }}
         >
           <h3 id="access-preview" tabIndex={-1}>
-            预览数据权限变更
+            {topics ? "确认草稿变更" : "预览数据权限变更"}
           </h3>
           <p>
             当前生效 v{preview.version}，待发布草稿修订 {preview.revision}
             。确认后，全员从下一次提问起使用新设置。
           </p>
+          {topics &&
+            changes.map(({ rule, action }) => (
+              <div className="topic-rule" key={rule.id}>
+                <strong>
+                  {action} #{rule.order} · {rule.name}
+                </strong>
+                <p>
+                  {rule.enabled ? "启用" : "停用"} · 优先级 {rule.priority} ·
+                  正反例已通过
+                </p>
+                <p className="rule-text">{rule.intent}</p>
+                <strong>固定回复</strong>
+                <p className="rule-text">{rule.reply}</p>
+              </div>
+            ))}
           {preview.changes.map((c) => (
             <div key={c.key}>
               <strong>
@@ -301,14 +592,16 @@ export function ChatAccessSettings({
               </p>
             </div>
           ))}
-          <p className="notice">{impact(draft.categories)}</p>
+          {preview.changes.length > 0 && (
+            <p className="notice">{impact(draft.categories)}</p>
+          )}
           {ruleWarning}
           <div className="access-actions">
             <button className="secondary" disabled={!!busy} onClick={cancel}>
               取消
             </button>
             <button
-              disabled={!!busy || rulesChanged}
+              disabled={!!busy || (rulesChanged && (!topics || !ready(policy)))}
               onClick={() => void run("发布")}
             >
               {busy ? "正在发布…" : "确认发布"}

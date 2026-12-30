@@ -1290,3 +1290,54 @@ pre {
     width: 100%;
   }
 }
+
+.policy-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.policy-tabs button {
+  padding-inline: 11px;
+}
+.topic-rule,
+.rule-form {
+  padding-block: 16px;
+  border-top: 1px solid var(--line);
+}
+.topic-rule .badge {
+  margin-left: 8px;
+}
+.topic-rule h3 {
+  margin: 0;
+}
+.rule-example {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+}
+.rule-example > div {
+  flex: 1 1 200px;
+}
+.rule-example span {
+  color: var(--accent);
+}
+.rule-form fieldset {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.rule-form .field {
+  font-size: 14px;
+}
+.rule-form .field textarea {
+  min-height: 80px;
+}
+.rule-text {
+  white-space: pre-wrap;
+}
+.chat-access .panel > div > .section-heading {
+  margin-block: 12px;
+}

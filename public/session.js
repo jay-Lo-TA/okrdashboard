@@ -1,5 +1,18 @@
 const changes = "okr:session-change";
 const reading = "okr:chat:reading";
+const retryPrefix = "okr:policy:retry:";
+
+export const policyRetryKey = (id) => retryPrefix + id;
+
+function clearPolicyRetries(keep) {
+  try {
+    for (const key of Object.keys(sessionStorage))
+      if (key.startsWith(retryPrefix) && key !== keep)
+        sessionStorage.removeItem(key);
+  } catch {
+    // Session changes must still finish when browser storage is unavailable.
+  }
+}
 
 export function saveReading(position) {
   try {
@@ -16,6 +29,7 @@ export function readPosition(accountId, consume = false) {
 }
 
 function clearPending() {
+  clearPolicyRetries();
   try {
     sessionStorage.removeItem(reading);
     for (const key of Object.keys(sessionStorage))
@@ -71,6 +85,7 @@ export async function signOut() {
 }
 
 export function watchSession(id, role) {
+  clearPolicyRetries(role === "admin" ? policyRetryKey(id) : undefined);
   const position = readPosition(id);
   if (position) {
     let back = document.querySelector(".chat-link");
