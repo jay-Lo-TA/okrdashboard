@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { businessQueries } from "./query-db";
+import { businessQueries, type BusinessClient } from "./query-db";
 import { readReportPage } from "./report-page";
 import { selectedStatistics } from "./reports";
 import { queryWeeks } from "./week-query";
@@ -71,19 +71,21 @@ function select(nodes: Node[], { node, owner }: z.infer<typeof scope>) {
   return { status: "ok" as const, nodes };
 }
 
+export async function readCurrentGraph(db: BusinessClient) {
+  const {
+    rows: [active],
+  } = await db.query<{ snapshot_id: string | null }>(
+    "SELECT snapshot_id FROM app_state WHERE id=1",
+  );
+  const versionId = active?.snapshot_id;
+  if (!versionId) return;
+  const graph = await businessQueries.graph(db, versionId);
+  return graph ? { graph, versionId } : undefined;
+}
+
 export async function queryRelations(input: z.input<typeof relations>) {
   const filter = relations.parse(input);
-  const result = await businessQueries.read(async (db) => {
-    const {
-      rows: [active],
-    } = await db.query<{ snapshot_id: string | null }>(
-      "SELECT snapshot_id FROM app_state WHERE id=1",
-    );
-    const versionId = active?.snapshot_id;
-    if (!versionId) return;
-    const graph = await businessQueries.graph(db, versionId);
-    return graph ? { graph, versionId } : undefined;
-  });
+  const result = await businessQueries.read(readCurrentGraph);
   if (!result) return { status: "no-graph" as const };
   const { graph, versionId } = result;
   const nodes = Object.values(graph.nodes).filter((n) => n.type !== "a");

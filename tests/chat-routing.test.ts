@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Client } from "pg";
 import { authorCountPeriod } from "../lib/chat-intent";
+import { businessQueries } from "../lib/query-db";
 import { encrypt } from "../lib/security";
 import { agentFixture } from "./agent-fixtures";
 import { modelInput, modelResponse } from "./fixtures";
@@ -102,6 +103,84 @@ test("普通对话与统计周追问分别取用安全上下文", async (t) => {
     assert.equal(done.type, "done");
     return { ...done, id: events[0].conversationId };
   }
+  await t.test("KR 列表与周进展不依赖规划模型猜测筛选条件", async (sub) => {
+    sub.after(async () => {
+      plan = { kind: "weeks", view: "logs" };
+      await db.query("DELETE FROM chat_limits");
+      sql.mock.resetCalls();
+      requests.length = 0;
+    });
+    plan = { kind: "clarify", field: "unsupported" };
+    const a = await ask(first, "本周KR进展");
+    assert.match(
+      a.content,
+      /2026-12-25 07:00.*2027-01-01 07:00.*尚未截止.*看板.*结果 A.*20%/s,
+    );
+    assert.doesNotMatch(a.content, /PRIVATE|90%|日志原文/);
+    assert.doesNotMatch(
+      reads().join(" "),
+      /progress_logs|report_review_state|okr_logs/,
+    );
+    const prior = await ask(first, "那上周呢？", a.id);
+    assert.match(prior.content, /已发布.*联调阻塞/s);
+    assert.equal(prior.sources[0].versionId, releases[2].reportId);
+    const list = await ask(first, "有哪些KR", prior.id);
+    assert.match(list.content, /4 个 KR.*结果 A.*结果 B.*结果 C.*结果 X/s);
+    assert.deepEqual(
+      list.sources.map((s: { target: { id: string } }) => s.target.id),
+      ["A", "B", "C", "X"],
+    );
+    const again = await ask(first, "列出当前所有关键结果", list.id);
+    assert.equal(again.content, list.content);
+    assert.deepEqual(again.sources, list.sources);
+    assert.equal(requests.length, 0);
+    const dept = await ask(first, "研发部门有哪些 KR？");
+    assert.match(dept.content, /结果 A.*结果 C/s);
+    assert.doesNotMatch(dept.content, /结果 B/);
+    const goal = await ask(first, "目标 B 下有哪些 KR");
+    assert.match(goal.content, /结果 B/);
+    assert.doesNotMatch(goal.content, /结果 C/);
+    const unknown = await ask(first, "采购部门有哪些 KR");
+    assert.equal(unknown.kind, "clarify");
+    assert.deepEqual(unknown.sources, []);
+    const write = await ask(first, "请修改本周 KR 进展");
+    assert.match(write.content, /不能执行管理操作/);
+    assert.deepEqual(write.sources, []);
+    plan = { kind: "weeks", dept: "研发" };
+    const scoped = await ask(first, "上周研发部门的KR进展");
+    assert.match(scoped.content, /结果 A.*联调阻塞/s);
+    assert.doesNotMatch(scoped.content, /结果 B/);
+    plan = { kind: "weeks", view: "trend" };
+    const single = await ask(first, "上周 KR A 进展");
+    assert.match(single.content, /结果 A.*联调阻塞/s);
+    assert.doesNotMatch(single.content, /结果 B/);
+    const unresolved = await ask(second, "上周某个目标下的KR进度");
+    assert.equal(unresolved.kind, "clarify");
+    assert.deepEqual(unresolved.sources, []);
+    const graph = businessQueries.graph;
+    let size = 12;
+    sub.mock.method(
+      businessQueries,
+      "graph",
+      async (...args: Parameters<typeof graph>) => {
+        const current = (await graph(...args))!;
+        current.nodes = Object.fromEntries(
+          Array.from({ length: size }, (_, i) => {
+            const id = "k" + i;
+            return [id, { ...current.nodes.A, id, title: "合成结果 " + i }];
+          }),
+        );
+        return current;
+      },
+    );
+    const many = await ask(second, "当前都有哪些KR？");
+    assert.match(many.content, /共 12 个 KR，展示前 10 个/);
+    assert.equal(many.sources.length, 10);
+    size = 0;
+    const empty = await ask(second, "列出 KR");
+    assert.match(empty.content, /共 0 个 KR/);
+    assert.deepEqual(empty.sources, []);
+  });
   await t.test("本周和第一人称不触发业务查询", async () => {
     const a = await ask(first, "帮我本周安排一个阅读计划");
     reply = () => modelResponse("三天读完七章");

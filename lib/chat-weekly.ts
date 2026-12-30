@@ -1,7 +1,13 @@
 import type { BusinessClient } from "./query-db";
 import { z } from "zod";
 import { weekRule } from "../public/report-format.js";
-import { weeklyFollow, asksDetails } from "./chat-intent";
+import { readCurrentGraph } from "./chat-data";
+import {
+  weeklyFollow,
+  asksDetails,
+  weeklyKrProgress,
+  type KrOverview,
+} from "./chat-intent";
 import { asksRate, beijing, datesIn, weekCount } from "./chat-period";
 import { answerPeriodDetails } from "./chat-week-details";
 import { pin, source, type WeekAnswer } from "./chat-weeks";
@@ -9,7 +15,7 @@ import type { ChatSource, WeekContext } from "./conversations";
 import { businessQueries } from "./query-db";
 import type { WeekPeriod } from "./week-calendar";
 import { memberCalendar } from "./week-history";
-import { queryWeekGroups, queryWeekRange } from "./week-query";
+import { queryWeekGroups, queryWeekRange, queryWeekSource } from "./week-query";
 
 type Query = Parameters<typeof queryWeekRange>[1];
 type Week = Awaited<ReturnType<typeof queryWeekRange>>["weeks"][number];
@@ -24,6 +30,128 @@ type Details = NonNullable<WeekContext["details"]>;
 
 const bounds = (p: Omit<WeekPeriod, "sourceKey">) =>
   `${beijing(p.start).slice(0, 16)}（含）至 ${beijing(p.end).slice(0, 16)}（不含） · ${weekRule(p)}`;
+
+// Keep every displayed item within the ten sources used for follow-up questions.
+const overviewLimit = 10;
+function shownCount(total: number) {
+  return (
+    `共 ${total} 个 KR` +
+    (total > overviewLimit ? `，展示前 ${overviewLimit} 个` : "")
+  );
+}
+
+export async function answerKrOverview(request: KrOverview, now: Date) {
+  return businessQueries.read(async (db) => {
+    const sources: ChatSource[] = [];
+    const lines: string[] = [];
+    let weekContext: WeekContext | undefined;
+    const finish = (kind: WeekAnswer["kind"], note?: string) => ({
+      kind,
+      content: [...lines, note].filter(Boolean).join("\n"),
+      sources,
+      weekContext,
+    });
+    if (request.kind !== "list") {
+      const {
+        weeks: [week],
+      } = await queryWeekRange(db, { anchor: request.kind }, now);
+      if (week) {
+        lines.push(`北京时间 ${bounds(week)}。`);
+        weekContext = {
+          view: "logs",
+          details: ["analysis"],
+          count: 1,
+          firstCutoff: week.cutoffDate,
+          cutoffDate: week.cutoffDate,
+          pinned: week.status === "published" ? [pin(week)] : [],
+        };
+      }
+      if (week?.status === "published") {
+        if (!week.stats) {
+          sources.push({ ...source(week, {}), section: "weekly" });
+          return finish("unavailable", "已发布周报数据不足，无法核实进展。");
+        }
+        const page = await queryWeekSource(db, pin(week), now);
+        if (!page) return finish("unavailable", "该期来源已失效，请重新查询。");
+        const entries = page.report.data.entries;
+        if (!entries.length) {
+          sources.push({ ...source(week, {}), section: "weekly" });
+          return finish("answer", "该期已发布周报没有可展示进展的 KR。");
+        }
+        lines.push(
+          "已发布周报进展（仅含本版有日志的条目）· " +
+            shownCount(entries.length),
+        );
+        for (const { node, analysis, logs } of entries.slice(
+          0,
+          overviewLimit,
+        )) {
+          const summary =
+            logs.some((l) => l.body.trim()) && analysis.summary.trim();
+          lines.push(`${node.title} · ${summary || "暂无可核实的进展摘要"}`);
+          sources.push({
+            ...source(week, {}, "logs", node.id, undefined, node.title),
+            section: "weekly",
+          });
+        }
+        return finish("answer");
+      }
+      lines.push(
+        (week?.rateLabel ?? "暂无可查询的统计周") +
+          "，无法从已发布日志核实该周进展。",
+      );
+      if (request.kind !== "current") return finish("unavailable");
+    }
+    const current = await readCurrentGraph(db);
+    if (!current)
+      return finish("unavailable", "暂无可查看的已同步 OKR 关系图。");
+    const { graph, versionId } = current;
+    const nodes = Object.values(graph.nodes);
+    let krs = nodes.filter((n) => n.type === "k");
+    const filter = request.filter;
+    if (filter) {
+      if (filter.endsWith("部门")) {
+        const dept = filter.slice(0, -2);
+        krs = krs.filter((n) => n.dept.split("；").includes(dept));
+        if (!krs.length)
+          return finish("clarify", "没有匹配的 KR，请核对部门名称。");
+      } else {
+        const name = filter.replace(/下$/, "");
+        const goals = nodes.filter(
+          (n) => n.type === "o" && n.title.replace(/\s/g, "") === name,
+        );
+        if (goals.length !== 1)
+          return finish("clarify", "请指定一个可核对的目标名称。");
+        krs = krs.filter((n) => n.objectiveIds.includes(goals[0].id));
+      }
+    }
+    const syncedAt = graph.snapshot.extractedAt;
+    lines.push(
+      `当前看板（北京时间 ${beijing(syncedAt).slice(0, 16)} 同步）${filter ?? ""}${shownCount(krs.length)}。`,
+    );
+    if (request.kind === "current")
+      lines.push("以下为看板当前进度，不代表本周新增进展。");
+    for (const { id, title, status, progress } of krs.slice(0, overviewLimit)) {
+      lines.push(
+        [
+          title,
+          status,
+          request.kind === "current" && (progress || "进度未设置"),
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+      sources.push({
+        type: "graph",
+        versionId,
+        syncedAt,
+        title,
+        target: { type: "node", id },
+      });
+    }
+    return finish("answer");
+  });
+}
 
 export async function answerAuthorCount(
   anchor: "current" | "latest",
@@ -120,7 +248,8 @@ function detailsFor(q: string): Details {
   const items: Details = [];
   if (/补填|待核实/.test(q)) items.push("supplements");
   if (/会议重点|例会重点|会议要点/.test(q)) items.push("focus");
-  if (/风险|摘要|分析|延期|资源|冲突|校订/.test(q)) items.push("analysis");
+  if (/风险|摘要|分析|延期|资源|冲突|校订/.test(q) || weeklyKrProgress(q))
+    items.push("analysis");
   if (/证据|冻结|填写依据|填报依据|截止时.*(?:原文|日志)/.test(q))
     items.push("evidence");
   else if (
