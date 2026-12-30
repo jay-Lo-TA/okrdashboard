@@ -16,6 +16,7 @@ import { ReportHistory, WeekPublications } from "./report-history";
 import { WeekManagement, type RuleState } from "./week-management";
 import { Workbench, type Job } from "./workbench";
 import { Icon } from "./icons";
+import { ChatAccessSettings } from "./chat-access-settings";
 import {
   SystemInstructionEditor,
   type InstructionVersion,
@@ -466,6 +467,7 @@ export default function Admin() {
               "同步记录",
               "数据源",
               "AI 模型",
+              "AI 会话管理",
               "系统指令",
               "成员管理",
             ] as const
@@ -868,6 +870,9 @@ export default function Admin() {
                 )}
               </div>
             </>
+          )}
+          {tab === "AI 会话管理" && (
+            <ChatAccessSettings api={api} accountId={user.id} />
           )}
           {tab === "成员管理" && (
             <>
