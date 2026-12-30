@@ -67,6 +67,7 @@ BEGIN
     DROP VIEW query_api.filtered_statistics;
     DROP VIEW public.query_week_counts;
   END IF;
+  DROP VIEW IF EXISTS query_api.author_counts;
   DROP VIEW query_api.progress,query_api.nodes,query_api.edges,query_api.people,
     query_api.statistics,query_api.analysis,query_api.focus,query_api.logs,query_api.authors,
     query_api.log_details,query_api.published,query_api.active,query_api.isolated;

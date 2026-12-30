@@ -5,7 +5,7 @@ import { weeklyFollow, asksDetails } from "./chat-intent";
 import { asksRate, beijing, datesIn, weekCount } from "./chat-period";
 import { answerPeriodDetails } from "./chat-week-details";
 import { pin, source, type WeekAnswer } from "./chat-weeks";
-import type { WeekContext } from "./conversations";
+import type { ChatSource, WeekContext } from "./conversations";
 import { businessQueries } from "./query-db";
 import type { WeekPeriod } from "./week-calendar";
 import { memberCalendar } from "./week-history";
@@ -24,6 +24,65 @@ type Details = NonNullable<WeekContext["details"]>;
 
 const bounds = (p: Omit<WeekPeriod, "sourceKey">) =>
   `${beijing(p.start).slice(0, 16)}（含）至 ${beijing(p.end).slice(0, 16)}（不含） · ${weekRule(p)}`;
+
+export async function answerAuthorCount(
+  anchor: "current" | "latest",
+  now: Date,
+) {
+  return businessQueries.read(async (db) => {
+    const {
+      weeks: [week],
+    } = await queryWeekRange(db, { anchor }, now);
+    const sources: ChatSource[] = [];
+    const range = week ? `北京时间 ${bounds(week)}。` : "";
+    const unavailable = (reason: string) => ({
+      kind: "unavailable" as const,
+      content: range + reason + "，暂时无法核实填报人数。",
+      sources,
+    });
+    if (week?.status !== "published") {
+      const result = unavailable(week?.rateLabel ?? "没有可查询的统计期");
+      // A date report is a separate source, never evidence for an open week.
+      const {
+        rows: [report],
+      } = await db.query(
+        `SELECT r.id,p.run->>'start' AS start,p.run->>'end' AS end
+         FROM app_state a JOIN published_reports r ON r.id=a.report_id
+         JOIN report_pages p ON p.report_id=r.id WHERE a.id=1 AND r.week_version_id IS NULL`,
+      );
+      if (report) {
+        const { id, start, end } = report;
+        result.content += `当前可查看的按日报告为 ${start} 至 ${end}。`;
+        sources.push({
+          type: "report",
+          versionId: id,
+          period: { start, end },
+          target: { type: "summary" },
+        });
+      } else result.content += "只能统计已发布周报中的进度日志。";
+      return result;
+    }
+    sources.push({ ...source(week, {}), section: "weekly" });
+    if (!week.stats?.total) return unavailable(week.rateLabel);
+    const {
+      rows: [counts],
+    } = await db.query(
+      "SELECT people,unverified FROM query_api.author_counts WHERE report_id=$1",
+      [week.reportId],
+    );
+    if (!counts) return unavailable("已发布日志的统计依据不完整");
+    if (counts.unverified && counts.people === "0")
+      return unavailable("日志缺少可核实的填报人身份");
+    return {
+      kind: "answer" as const,
+      content:
+        `在当前账号可查看的已发布周报中，已核实 ${counts.people} 人填写了进度日志。` +
+        (counts.unverified ? "部分填报人身份无法核实，未计入人数。" : "") +
+        `\n${range}按业务日期筛选非空日志，同一填报人只计一次。`,
+      sources,
+    };
+  });
+}
 
 function line(w: Week, compare: boolean) {
   const fields = [bounds(w)];

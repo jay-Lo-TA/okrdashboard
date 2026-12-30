@@ -2,9 +2,36 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Client } from "pg";
+import { authorCountPeriod } from "../lib/chat-intent";
 import { encrypt } from "../lib/security";
 import { agentFixture } from "./agent-fixtures";
 import { modelInput, modelResponse } from "./fixtures";
+
+test("只有完整的全员日志人数问题才省略筛选", () => {
+  for (const q of [
+    "本周有几个人填写了进度日志",
+    "请问这个星期一共有多少人提交了日志？",
+    "这周进度日志有几个人填过？",
+    "统计一下本周全员进度日志填报人数",
+    "本周填写了进度日志的有多少人",
+  ])
+    assert.equal(authorCountPeriod(q), "current", q);
+  for (const q of [
+    "上周有几位同事填写了进度日志？",
+    "上个星期填了日志的人数是多少",
+    "最新一期进度日志的填写人数",
+  ])
+    assert.equal(authorCountPeriod(q), "latest", q);
+  for (const q of [
+    "本周研发部门有几个人填写了进度日志",
+    "上周陈工负责的 KR 有多少人填写日志",
+    "本周 KR A 有多少人填报了进度日志",
+    "本周有几个人没填进度日志",
+    "本周有几个人填写了进度日志，列出原文",
+    "帮我本周安排一个阅读计划",
+  ])
+    assert.equal(authorCountPeriod(q), undefined, q);
+});
 
 test("普通对话与统计周追问分别取用安全上下文", async (t) => {
   const { db, first, second, admin, releases } = await agentFixture(t, true);

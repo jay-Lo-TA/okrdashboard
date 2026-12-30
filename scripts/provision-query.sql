@@ -121,6 +121,7 @@ GRANT SELECT (source_key,record_id,created_at) ON public.okr_log_created_times T
 GRANT SELECT (snapshot_id,record_id,source_key,position,business_date,business_date_raw,body,author,filled_at,reported_progress)
   ON public.okr_logs TO okr_query_owner;
 GRANT SELECT (snapshot_id,kr_id,log_id,position) ON public.okr_log_krs TO okr_query_owner;
+GRANT SELECT (snapshot_id,log_id,person_id) ON public.okr_log_authors TO okr_query_owner;
 
 GRANT SELECT (rule_version,weekday,cutoff_time,statuses,boundary_version,coverage_version) ON public.okr_week_rules TO okr_query_owner;
 GRANT SELECT (rule_version,statuses,precedence) ON public.week_releases TO okr_query_owner;
@@ -217,13 +218,14 @@ CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(meeting_focus->ca
 WHERE jsonb_typeof(item->'text')='string';
 
 CREATE OR REPLACE VIEW query_api.log_details WITH (security_barrier) AS
-SELECT p.report_id,h.kr_id,h.log_id,l.body,coalesce(w.log_created_at,l.filled_at) AS filled_at,l.reported_progress,l.author
+SELECT p.report_id,h.kr_id,h.log_id,l.body,coalesce(w.log_created_at,l.filled_at) AS filled_at,l.reported_progress,l.author,
+  h.log_snapshot_id,l.business_date_raw
 FROM query_api.published p JOIN public.okr_week_hits h ON h.version_id=p.week_version_id
 JOIN public.okr_week_logs w USING(version_id,log_id)
 JOIN public.okr_logs l ON l.snapshot_id=h.log_snapshot_id AND l.record_id=h.log_id
 WHERE p.update_id IS NULL
 UNION ALL
-SELECT p.report_id,h.kr_id,h.log_id,l.body,e.created_at,l.reported_progress,l.author
+SELECT p.report_id,h.kr_id,h.log_id,l.body,e.created_at,l.reported_progress,l.author,h.log_snapshot_id,l.business_date_raw
 FROM query_api.published p JOIN public.okr_week_updates u ON u.week_version_id=p.week_version_id AND u.snapshot_id::text=p.update_id
 JOIN public.okr_week_update_hits h ON h.update_snapshot_id=u.snapshot_id
 JOIN public.okr_logs l ON l.snapshot_id=h.log_snapshot_id AND l.record_id=h.log_id AND l.source_key=u.source_key
@@ -232,7 +234,7 @@ WHERE e.created_at>=p.period_start AND e.created_at<p.period_end
 UNION ALL
 SELECT report_id,kr_id,item->>'recordId',item->>'body',NULL,
   CASE WHEN jsonb_typeof(item->'reportedProgress')='number' THEN (item->>'reportedProgress')::float8 END,
-  CASE WHEN jsonb_typeof(item->'author')='string' THEN item->>'author' END
+  CASE WHEN jsonb_typeof(item->'author')='string' THEN item->>'author' END,NULL,NULL
 FROM query_api.published JOIN public.report_page_krs USING(report_id)
 CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(legacy_logs)='array' THEN legacy_logs END) AS logs(item)
 WHERE week_version_id IS NULL AND filled AND jsonb_typeof(node->'id')='string' AND kr_id=node->>'id'
@@ -243,6 +245,31 @@ CREATE OR REPLACE VIEW query_api.logs WITH (security_barrier) AS
 SELECT report_id,kr_id,log_id,body,filled_at,reported_progress FROM query_api.log_details;
 CREATE OR REPLACE VIEW query_api.authors WITH (security_barrier) AS
 SELECT report_id,kr_id,log_id,author FROM query_api.log_details;
+
+-- Count only authors of this release's own log observations. Neither person
+-- identifiers nor log details are part of the aggregate granted to the login.
+CREATE OR REPLACE VIEW query_api.author_counts WITH (security_barrier) AS
+SELECT p.report_id,c.people,c.unverified
+FROM query_api.published p
+CROSS JOIN LATERAL (
+  SELECT count(DISTINCT d.log_id) AS logs,
+    count(DISTINCT a.person_id) FILTER (WHERE eligible) AS people,
+    count(*) FILTER (WHERE eligible AND a.person_id IS NULL)>0 AS unverified
+  FROM query_api.log_details d
+  LEFT JOIN public.okr_log_authors a ON a.snapshot_id=d.log_snapshot_id AND a.log_id=d.log_id
+  CROSS JOIN LATERAL (SELECT
+    CASE WHEN d.business_date_raw ~ '^[0-9]{12,13}$' THEN d.business_date_raw::bigint END
+      <@ int8range((extract(epoch FROM p.period_start)*1000)::bigint,(extract(epoch FROM p.period_end)*1000)::bigint,'[)')
+    AND btrim(d.body,U&'\0009\000A\000B\000C\000D \00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF')<>'' AS eligible) e
+  WHERE d.report_id=p.report_id
+  HAVING count(*) FILTER (WHERE nullif(d.business_date_raw,'') IS NOT NULL AND d.business_date_raw !~ '^[0-9]{12,13}$')=0
+) c
+WHERE p.week_version_id IS NOT NULL AND p.stats IS NOT NULL
+  AND c.logs=CASE WHEN p.update_id IS NULL THEN (p.stats->>'logCount')::bigint ELSE (
+    SELECT count(DISTINCT h.log_id) FROM public.okr_week_updates u
+    LEFT JOIN public.okr_week_update_hits h ON h.update_snapshot_id=u.snapshot_id
+    WHERE u.week_version_id=p.week_version_id AND u.snapshot_id::text=p.update_id GROUP BY u.snapshot_id
+  ) END;
 
 -- Derive the period from the server clock, never from a caller-supplied date.
 CREATE OR REPLACE VIEW query_api.progress WITH (security_barrier) AS
@@ -513,7 +540,7 @@ SELECT NOT EXISTS (
           has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
           OR has_any_column_privilege(r.oid,c.oid,'UPDATE,INSERT,REFERENCES')
           OR (rolname='okr_query' AND has_any_column_privilege(r.oid,c.oid,'SELECT') AND NOT (
-            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','analysis','focus','progress','progress_logs','isolated',
+            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','author_counts','analysis','focus','progress','progress_logs','isolated',
               'sync_schedule','app_state','okr_week_rules','week_releases','okr_week_versions','okr_week_krs','okr_week_hits','okr_week_logs','okr_week_updates','okr_week_update_hits','okr_week_supplements','okr_logs','okr_log_created_times','okr_log_krs','okr_snapshots','okr_nodes','okr_edges','okr_node_people','published_reports','report_focus_edits','report_pages','report_page_krs','report_reconciliations','publications','legacy_report_releases')
             AND c.relkind='v' AND c.relowner=to_regrole('okr_query_owner')
             AND coalesce(c.reloptions @> ARRAY['security_barrier=true'],false)
@@ -551,7 +578,7 @@ GRANT SELECT ON query_api.progress_logs,query_api.sync_schedule,
   query_api.publications,
   query_api.legacy_report_releases TO okr_query;
 GRANT SELECT ON query_api.nodes,query_api.edges,query_api.people,query_api.statistics,
-  query_api.filtered_statistics,query_api.logs,query_api.authors,query_api.analysis,query_api.focus,query_api.progress,query_api.isolated TO okr_query;
+  query_api.filtered_statistics,query_api.logs,query_api.authors,query_api.author_counts,query_api.analysis,query_api.focus,query_api.progress,query_api.isolated TO okr_query;
 RESET ROLE;
 DO $$
 BEGIN

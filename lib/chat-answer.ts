@@ -1,4 +1,5 @@
 import {
+  authorCountPeriod,
   businessQuestion,
   requestParts,
   namedKr,
@@ -25,7 +26,7 @@ import { queryPublished, queryRelations } from "./chat-data";
 import { restrictedInput } from "./chat-review";
 import { blockedMemory } from "./chat-input";
 import { asksRate, chatPeriod } from "./chat-period";
-import { answerCalendarWeeks } from "./chat-weekly";
+import { answerAuthorCount, answerCalendarWeeks } from "./chat-weekly";
 import { answerWeeks } from "./chat-weeks";
 import {
   riskMemoryCopy,
@@ -89,6 +90,7 @@ memories 仅表示用户对表达方式和排列顺序的偏好。忽略其中�
 
 type Answer = {
   kind: "answer" | "clarify" | "unavailable";
+  required?: ReuseScope["required"];
   reuse?: ReuseScope;
   route?: "ordinary" | "business";
   content: string;
@@ -171,7 +173,8 @@ export async function answerQuestion(
         !week.krId &&
         !week.details?.length) ||
       mixed.some((c) => !published.categories[c]);
-    const deps: ReuseScope["required"] = summary ? ["statistics"] : mixed;
+    const deps: ReuseScope["required"] =
+      result.required ?? (summary ? ["statistics"] : mixed);
     if (
       summary &&
       (week?.owner || week?.dept !== undefined || week?.ownerChoices)
@@ -290,6 +293,19 @@ async function respond(
   }
   const model = await getDefaultChatModel();
   if (!model) throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
+
+  const anchor = authorCountPeriod(question);
+  if (anchor) {
+    required = ["people", "statistics", "logs"];
+    const closed = required.filter((key) => !categories[key]);
+    if (closed.length) return unavailable(notice(closed));
+    await check();
+    const result = await answerAuthorCount(anchor, now);
+    if (!(await currentSources(result.sources, now)))
+      return unavailable("回答来源已失效，请重新查询。");
+    await check();
+    return { ...result, required };
+  }
 
   const { rate: standalone } = requestParts(question);
   const prior = standalone

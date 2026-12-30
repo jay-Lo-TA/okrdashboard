@@ -24,6 +24,7 @@ const sensitive = [
   "memories",
   "snapshots",
   "reports",
+  "okr_log_authors",
 ];
 const columns = {
   nodes: "snapshot_id observed_at record_id kind title status progress",
@@ -290,6 +291,7 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
             "publications",
             "legacy_report_releases",
             "filtered_statistics",
+            "author_counts",
             "isolated",
             "active",
             "published",
@@ -1016,6 +1018,52 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           }
         },
       );
+      await t.test("填报人数只按发布版的业务时间和可核实身份去重", async () => {
+        const id = releases[0].reportId;
+        const counts = async () =>
+          (
+            await reader.query(
+              "SELECT * FROM query_api.author_counts WHERE report_id=$1",
+              [id],
+            )
+          ).rows;
+        const expected = (people: number, unverified = false) => [
+          { report_id: id, people: String(people), unverified },
+        ];
+        assert.deepEqual(await counts(), expected(1));
+        assert.equal(
+          (
+            await reader.query(
+              "SELECT FROM query_api.author_counts WHERE report_id=$1",
+              [reportId],
+            )
+          ).rowCount,
+          0,
+        );
+        await app.query(
+          "UPDATE okr_log_authors SET person_id='p2' WHERE log_id='log-0B'",
+        );
+        assert.deepEqual(await counts(), expected(2));
+        await app.query(
+          "UPDATE okr_logs SET body='　 ' WHERE record_id='log-0B'",
+        );
+        assert.deepEqual(await counts(), expected(1));
+        await app.query(
+          "UPDATE okr_log_authors SET person_id=NULL WHERE log_id='log-0C'",
+        );
+        assert.deepEqual(await counts(), expected(1, true));
+        await app.query(
+          "UPDATE okr_logs SET business_date_raw=NULL WHERE record_id='log-0A'",
+        );
+        assert.deepEqual(await counts(), expected(0, true));
+        await app.query(`UPDATE okr_logs l SET business_date_raw=(extract(epoch FROM v.period_end)*1000)::bigint::text
+          FROM okr_week_versions v WHERE v.log_snapshot_id=l.snapshot_id AND l.record_id='log-0C'`);
+        assert.deepEqual(await counts(), expected(0));
+        await app.query(
+          "UPDATE okr_logs SET business_date_raw='2026-01-01' WHERE record_id='log-0A'",
+        );
+        assert.deepEqual(await counts(), []);
+      });
       await t.test("重复迁移与授权、撤销、恢复", async () => {
         const before = await inventory();
         await admin.query(provision);
