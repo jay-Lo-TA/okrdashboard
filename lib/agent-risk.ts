@@ -1,3 +1,6 @@
+import { drafting, asksSelf, unsupportedRiskFilter } from "./chat-intent";
+import { mixed, notice } from "./chat-access";
+import { readPublishedChatPolicy, type ChatCategories } from "./chat-policy";
 import { z } from "zod";
 import {
   authorizeAgent,
@@ -72,7 +75,13 @@ export function riskPlan(
     /风险|预警|阻塞|延期|依赖|交付|进度|进展|跟进|文案|话术|影响|筛选|只看|仅看|负责人呢|核实|优先|排序|解释|为什么|怎么办|原因|证据|来源|原文|继续|刚才|这些|上述|改成|语气|已发布|KR[\w-]/i.test(
       q,
     );
-  if (prior && (!follow || asksRate(q) || /未填|没(?:有)?填|负责哪些/.test(q)))
+  if (
+    prior &&
+    ((route.mode !== "risk" && drafting(q)) ||
+      !follow ||
+      asksRate(q) ||
+      /未填|没(?:有)?填|负责哪些/.test(q))
+  )
     return { ...prior, clarify: true };
   const publishedOnly =
     /(?:只看|仅看|只用|仅用)(?:已经|已)(?:正式)?发布/.test(q) ||
@@ -331,6 +340,7 @@ export async function analyzeRisk(
     "signal" | "onStep" | "timeoutMs" | "isCurrent"
   > & {
     now?: Date;
+    categories?: ChatCategories;
     context?: RiskContext;
     onScope?: (scope: RiskContext) => void;
   } = {},
@@ -368,22 +378,42 @@ export async function analyzeRisk(
       },
     },
     async ({ step }) => {
+      const categories =
+        reader.kind === "home"
+          ? (options.categories ?? (await readPublishedChatPolicy()).categories)
+          : undefined;
+      const closed = categories ? mixed.filter((c) => !categories[c]) : [];
+      const previewClosed = categories?.progress === false;
       const planned = await step("plan", async ({ signal }) => {
         const context =
           (reader.kind === "home" && options.context) ||
           riskPlan(identity, question);
+        if (!context) throw Error();
+        const blockedPreview =
+          previewClosed && context.refs.some((r) => r.type === "progress");
+        const message = context.clarify
+          ? "此会话仅用于跟进跨周风险。请新建对话查询其他问题。"
+          : asksSelf(question.replace(/\s/g, ""))
+            ? "当前账号未绑定负责人，请明确要查询的业务范围。"
+            : unsupportedRiskFilter(question)
+              ? "请按目标或 KR 指定要核对的风险范围。"
+              : closed.length
+                ? notice(closed)
+                : blockedPreview
+                  ? notice(["progress"])
+                  : undefined;
         if (
-          !context ||
-          (context.refs.length &&
-            !(await verifyAgentSources(reader, context.refs, now, signal)))
+          !message &&
+          context.refs.length &&
+          !(await verifyAgentSources(reader, context.refs, now, signal))
         )
           throw Error();
-        return context;
+        return { context, message };
       });
       if (!planned.ok) throw Error();
-      const context = planned.value;
-      if (context.clarify) {
-        const content = "此会话仅用于跟进跨周风险。请新建对话查询其他问题。";
+      const { context, message } = planned.value;
+      if (message) {
+        const content = message;
         return {
           content,
           sources: [],
@@ -446,7 +476,13 @@ export async function analyzeRisk(
         report.missing = report.missing.filter((n) => selected.has(n.id));
       }
       let progress: Progress = [];
-      if (deep && context.progress && reader.kind === "home" && selected.size) {
+      if (
+        !previewClosed &&
+        deep &&
+        context.progress &&
+        reader.kind === "home" &&
+        selected.size
+      ) {
         const updates = await step("progress", ({ signal }) =>
           queryAgentProgress(reader, now, signal),
         );
@@ -465,7 +501,15 @@ export async function analyzeRisk(
           );
           if (order) progress = order.map((i) => progress[i]);
         }
-        return describe(context, weeks, relations, progress);
+        const result = describe(
+          previewClosed ? { ...context, progress: false } : context,
+          weeks,
+          relations,
+          progress,
+        );
+        if (previewClosed && context.progress)
+          result.content += "\n" + notice(["progress"]);
+        return result;
       });
       if (!analysis.ok) throw Error();
       if (scope.refs.length) {

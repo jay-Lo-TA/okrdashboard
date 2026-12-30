@@ -3,8 +3,11 @@ import { z } from "zod";
 import { verifyAgentSources, type AgentReference } from "./agent-evidence";
 import { riskPlan, type RiskContext, type RiskDisplay } from "./agent-risk";
 import { HttpError } from "./auth";
+import type { ChatCategories } from "./chat-policy";
+import { mixed, notice } from "./chat-access";
 import { blockedQuestion, blockedReply, privateRequest } from "./chat-input";
 import { query, transaction } from "./db";
+import { businessQueries } from "./query-db";
 import { digest } from "./security";
 import { querySourceReports, type WeekReference } from "./week-query";
 
@@ -105,6 +108,8 @@ export async function getConversation(
   includeWeekContext = false,
   now = new Date(),
   token = "",
+  answerId?: string,
+  categories?: ChatCategories,
 ) {
   const [conversation] = await query<
     Conversation & {
@@ -125,11 +130,18 @@ export async function getConversation(
      FROM conversations c JOIN chat_messages m ON m.conversation_id=c.id
      LEFT JOIN chat_input_checks i ON i.answer_id=m.id
      LEFT JOIN chat_risk_turns r ON r.answer_id=m.id AND i.answer_id IS NULL
-     WHERE c.account_id=$1 AND c.id=$2 GROUP BY c.id`,
-    [accountId, id, includeWeekContext],
+     WHERE c.account_id=$1 AND c.id=$2 AND ($4::uuid IS NULL OR m.request_id=(
+       SELECT request_id FROM chat_messages WHERE account_id=$1 AND conversation_id=$2 AND id=$4))
+     GROUP BY c.id`,
+    [accountId, id, includeWeekContext, answerId],
   );
   if (!conversation) throw new HttpError(404, "会话不存在");
-  await checkSources(conversation.messages, now);
+  // Risk turns recheck their full pinned evidence below.
+  await checkSources(
+    conversation.messages.filter((m) => !m.riskRefs),
+    now,
+    !!answerId,
+  );
   const reader = {
     kind: "home" as const,
     accountId,
@@ -145,16 +157,30 @@ export async function getConversation(
     const prompt = conversation.messages[index - 1];
     prompt.noMemory = answer.noMemory = true;
     if (!answer.agent) delete answer.agent;
+    // A category opened during generation cannot grant a replay of earlier
+    // evidence in this turn. Never expose an unverified question or answer.
+    const closed =
+      categories && refs.length ? mixed.filter((c) => !categories[c]) : [];
+    if (
+      categories &&
+      !categories.progress &&
+      refs.some((ref) => ref.type === "progress")
+    )
+      closed.push("progress");
     const key = JSON.stringify(refs);
     if (!verified.has(key))
       verified.set(
         key,
         !!token &&
+          !closed.length &&
           (!refs.length || (await verifyAgentSources(reader, refs, now))),
       );
     if (!verified.get(key) || answer.expiredSource) {
       prompt.content = "该问题涉及的来源已失效。";
-      answer.content = "这条回答的来源已失效，请重新查询。其他话题请新建对话。";
+      answer.content =
+        (closed.length
+          ? notice(closed)
+          : "这条回答的来源已失效，请重新查询。") + "其他话题请新建对话。";
       answer.expiredSource = "week";
       answer.sources = [];
       delete answer.agent;
@@ -163,43 +189,60 @@ export async function getConversation(
   return conversation;
 }
 
-async function checkSources(messages: ChatMessage[], now: Date) {
+export function expiredReportSource(
+  sources: ChatSource[],
+  visible: Awaited<ReturnType<typeof querySourceReports>>,
+) {
+  return sources.find((s) => {
+    if (s.type === "graph") return false;
+    const report = visible.get(s.versionId);
+    const week = report?.week;
+    if (s.type === "report") {
+      return (
+        !report ||
+        report.start !== s.period.start ||
+        report.end !== s.period.end ||
+        (report.end.includes("T") && !week)
+      );
+    }
+    if (s.ruleNumber !== undefined || week?.hasUpdate)
+      s.hasUpdate = week?.hasUpdate;
+    return (
+      !week ||
+      (s.ruleNumber !== undefined && s.ruleNumber !== week.ruleNumber) ||
+      s.reportId !== week.reportId ||
+      s.weekVersionId !== week.weekVersionId ||
+      s.cutoffDate !== week.cutoffDate ||
+      s.period.start !== week.start ||
+      s.period.end !== week.end ||
+      s.observedAt !== week.observedAt ||
+      s.publishedAt !== week.publishedAt
+    );
+  });
+}
+
+async function checkSources(
+  messages: ChatMessage[],
+  now: Date,
+  replay: boolean,
+) {
   const reports = new Set<string>();
   for (const { sources } of messages)
     for (const source of sources)
       if (source.type !== "graph") reports.add(source.versionId);
   if (!reports.size) return;
-  const visible = await transaction(async (c) => {
-    await c.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
-    return querySourceReports(c, [...reports], now);
-  });
-  for (const message of messages) {
-    const expired = message.sources.find((s) => {
-      if (s.type === "graph") return false;
-      const report = visible.get(s.versionId);
-      const week = report?.week;
-      if (s.type === "report") {
-        return (
-          !report ||
-          report.start !== s.period.start ||
-          report.end !== s.period.end ||
-          (report.end.includes("T") && !week)
+  const visible = replay
+    ? await businessQueries.read((c) =>
+        querySourceReports(c, [...reports], now),
+      )
+    : await transaction(async (c) => {
+        await c.query(
+          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
         );
-      }
-      if (s.ruleNumber !== undefined || week?.hasUpdate)
-        s.hasUpdate = week?.hasUpdate;
-      return (
-        !week ||
-        (s.ruleNumber !== undefined && s.ruleNumber !== week.ruleNumber) ||
-        s.reportId !== week.reportId ||
-        s.weekVersionId !== week.weekVersionId ||
-        s.cutoffDate !== week.cutoffDate ||
-        s.period.start !== week.start ||
-        s.period.end !== week.end ||
-        s.observedAt !== week.observedAt ||
-        s.publishedAt !== week.publishedAt
-      );
-    });
+        return querySourceReports(c, [...reports], now);
+      });
+  for (const message of messages) {
+    const expired = expiredReportSource(message.sources, visible);
     // A merged answer cannot be safely split by source. Redact only the
     // replay, retaining its position and server-side pins for follow-ups.
     if (expired && expired.type !== "graph") {
@@ -513,6 +556,7 @@ export async function finishAnswer(
         sources?: ChatSource[];
         weekContext?: WeekContext;
         blocked?: boolean;
+        route?: "ordinary" | "business";
       }
     | { status: "failed" | "stopped"; content?: string }
   ) & { context?: RiskContext; agent?: RiskDisplay },
@@ -526,7 +570,7 @@ export async function finishAnswer(
     const sources = result.status === "completed" ? (result.sources ?? []) : [];
     const blocked = result.status === "completed" ? result.blocked : undefined;
     const updated = await c.query(
-      `UPDATE chat_messages SET status=$5,content=$6,sources=$7,week_context=$8
+      `UPDATE chat_messages SET status=$5,content=$6,sources=$7,week_context=$8,chat_route=$10
        WHERE account_id=$1 AND conversation_id=$2 AND id=$3 AND attempt=$4
          AND role='assistant' AND status='pending'
          AND ($5<>'completed' OR $9::boolean = EXISTS (SELECT 1 FROM chat_input_checks WHERE answer_id=$3))`,
@@ -539,6 +583,7 @@ export async function finishAnswer(
         JSON.stringify(sources),
         result.status === "completed" ? (result.weekContext ?? null) : null,
         !!blocked,
+        result.status === "completed" ? (result.route ?? null) : null,
       ],
     );
     if (!updated.rowCount) return false;

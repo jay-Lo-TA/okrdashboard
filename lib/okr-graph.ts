@@ -102,9 +102,11 @@ export async function readSnapshotGraph(
   db: Connection,
   id: string,
   role: "admin" | "member",
+  structuredOnly = false,
 ) {
   const admin = role === "admin";
-  if (process.env.OKR_GRAPH_READ === "legacy") return legacy(db, id, admin);
+  if (!structuredOnly && process.env.OKR_GRAPH_READ === "legacy")
+    return legacy(db, id, admin);
   const [row] = (
     await db.query(
       `SELECT to_char(observed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "extractedAt",
@@ -113,7 +115,7 @@ export async function readSnapshotGraph(
       [id, admin],
     )
   ).rows as { extractedAt: string; source: string | null }[];
-  if (!row) return legacy(db, id, admin);
+  if (!row) return structuredOnly ? null : legacy(db, id, admin);
 
   const nodes = (
     await db.query(

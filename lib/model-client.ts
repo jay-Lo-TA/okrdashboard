@@ -31,7 +31,7 @@ export async function chat(
     timeoutMs?: number;
     signal?: AbortSignal;
     trace?: TrialCall;
-    onText?: (text: string) => void;
+    onText?: (text: string) => unknown;
     onProgress?: (chars: number, thinking: boolean) => Promise<void>;
   } = {},
 ) {
@@ -108,7 +108,7 @@ export async function chat(
       if (data.choices?.[0]?.finish_reason === "length")
         throw new ModelResponseError("模型输出被长度限制截断，请缩小报告范围");
       if (!content.trim()) throw new ModelResponseError("模型未返回文本内容");
-      options.onText?.(content);
+      await options.onText?.(content);
       return content;
     }
     if (!response.body) throw new ModelResponseError("模型未返回响应流");
@@ -137,14 +137,18 @@ export async function chat(
         throw new ModelResponseError("模型输出被长度限制截断，请缩小报告范围");
       if (choice?.finish_reason === "content_filter")
         throw new ModelResponseError("模型响应被内容过滤，未生成报告");
-      if (typeof text === "string" && text) options.onText?.(text);
-      return !!choice?.delta?.reasoning_content;
+      const reasoning = !!choice?.delta?.reasoning_content;
+      if (typeof text === "string" && text) {
+        const sent = options.onText?.(text);
+        if (sent instanceof Promise) return sent.then(() => reasoning);
+      }
+      return reasoning;
     }
     while (!complete) {
       const { done, value } = await reader.read();
       if (done) {
         buffer += decoder.decode();
-        if (buffer.trim()) consume(buffer.replace(/\r$/, ""));
+        if (buffer.trim()) await consume(buffer.replace(/\r$/, ""));
         break;
       }
       reset();
@@ -152,8 +156,9 @@ export async function chat(
       let boundary: number;
       let thinking = false;
       while ((boundary = buffer.indexOf("\n")) >= 0) {
+        const result = consume(buffer.slice(0, boundary).replace(/\r$/, ""));
         thinking =
-          consume(buffer.slice(0, boundary).replace(/\r$/, "")) || thinking;
+          (result instanceof Promise ? await result : result) || thinking;
         buffer = buffer.slice(boundary + 1);
         if (complete) break;
       }

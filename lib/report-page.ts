@@ -295,7 +295,7 @@ export async function readReportPage(
           'progressWeek',p.run->'progressWeek',
           'weekVersionId',coalesce(r.week_version_id,a.week_version_id),
           'contentSnapshotId',p.run->'contentSnapshotId')) ELSE p.run END AS run,
-        CASE WHEN $2='preview' THEN (SELECT published FROM report_review_state WHERE id=r.id) END AS published,
+        ${access === "preview" ? "(SELECT published FROM report_review_state WHERE id=r.id)" : "NULL"} AS published,
         p.stats,p.owners,p.meeting_focus,p.focus,
         base.meeting_focus AS original_focus,base.report_id AS original_id,
         to_char(s.read_started_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS read_started_at,

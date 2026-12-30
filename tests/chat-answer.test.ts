@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -6,7 +7,7 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { applyMigrations } from "../lib/migrations";
 import { writeObservations } from "../lib/okr-snapshot";
 import { generate } from "../lib/reports";
-import { encrypt } from "../lib/security";
+import { digest, encrypt } from "../lib/security";
 import { defaultSystemInstruction } from "../lib/system-instruction";
 import {
   mockModel,
@@ -22,6 +23,7 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
   await server.start();
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   const { query, pool } = await import("../lib/db");
   t.after(async () => {
@@ -39,6 +41,11 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     "INSERT INTO admins(id,username,password_hash,role) VALUES($1,'负责人','x','member'),($2,'管理员','x','admin')",
     [member, admin],
   );
+  for (const id of [member, admin])
+    await query("INSERT INTO sessions VALUES($1,$2,'infinity')", [
+      digest(id),
+      id,
+    ]);
   const ask = (content: string, conversationId?: string, account = member) =>
     startQuestion(account, {
       requestId: randomUUID(),
@@ -47,7 +54,9 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     });
   const first = await ask("上周共享 KR 为什么有延期风险？");
   const { conversationId } = first;
-  await assert.rejects(answerQuestion(member, first), { status: 503 });
+  await assert.rejects(answerQuestion(member, first, { token: member }), {
+    status: 503,
+  });
   const model = {
     name: "首页",
     baseUrl: "https://model.invalid/v1",
@@ -128,7 +137,7 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
       await beforeReply?.();
       return modelResponse(body);
     };
-    return { transport, now };
+    return { transport, now, token: member };
   };
   const risk = answer({
     kind: "logs",
@@ -400,13 +409,16 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
       { kind: "logs", reportId: draftId },
       { kind: "stats", sources: [{ url: "https://example.invalid" }] },
     ])
-      await assert.rejects(answerQuestion(account, prompt, answer(invalid)), {
-        status: 502,
-      });
+      await assert.rejects(
+        answerQuestion(account, prompt, { ...answer(invalid), token: account }),
+        {
+          status: 502,
+        },
+      );
     const safe = await answerQuestion(
       account,
       await ask("共享 KR 风险", undefined, account),
-      answer({ kind: "logs", node: "共享 KR" }),
+      { ...answer({ kind: "logs", node: "共享 KR" }), token: account },
     );
     assert.deepEqual(safe.sources, result.sources);
   }

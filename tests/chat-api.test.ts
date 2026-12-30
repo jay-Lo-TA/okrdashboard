@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -13,6 +14,7 @@ test("发送接口按账号去重和限流，停止、断开、超时与失败�
   await server.start();
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   const origin = (process.env.APP_ORIGIN = "http://localhost:3000");
   const { query, pool } = await import("../lib/db");

@@ -1,3 +1,4 @@
+import { syntheticQueries, progressViews } from "./chat-queries";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { PGlite } from "@electric-sql/pglite";
@@ -240,10 +241,12 @@ export async function seedAgent(
 export async function agentFixture(t: TestContext, secondUpdate = false) {
   const db = await PGlite.create();
   await db.transaction(applyMigrations);
+  await progressViews(db, agentNow);
   const server = new PGLiteSocketServer({ db, port: 0, maxConnections: 8 });
   await server.start();
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   const { pool } = await import("../lib/db");
   t.after(async () => {
     await pool.end();

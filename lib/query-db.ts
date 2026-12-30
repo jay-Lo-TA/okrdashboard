@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { readSnapshotGraph } from "./okr-graph";
 
 const queries = {
   nodes:
@@ -76,16 +77,44 @@ export async function queryBusiness(
     | { logId: string }
     | { owner: string | undefined; dept: string | undefined },
 ) {
+  if (
+    typeof operation !== "string" ||
+    !Object.hasOwn(queries, operation) ||
+    typeof id !== "string" ||
+    (!id && operation !== "byDepartment")
+  )
+    throw new Error("业务检索暂不可用");
+  return readBusiness(async (client) => {
+    let sql = queries[operation];
+    const values: (string | undefined)[] = [id];
+    if (pin && "owner" in pin) {
+      if (operation !== "statistics") throw new Error();
+      sql = filteredStatistics;
+      values.push(pin.owner, pin.dept);
+    } else if (pin && "snapshotId" in pin) {
+      sql += " AND snapshot_id=$2";
+      values.push(pin.snapshotId);
+      if (pin.reportId !== undefined) {
+        sql += " AND report_id=$3";
+        values.push(pin.reportId);
+      }
+    } else if (pin) {
+      sql += " AND log_id=$2";
+      values.push(pin.logId);
+    }
+    return (await client.query(sql, values)).rows;
+  });
+}
+
+export class BusinessUnavailable extends Error {}
+export type BusinessClient = Pick<Client, "query">;
+
+// Only server-side readers supply SQL. The search path resolves the shared
+// calendar queries against release-bound views, never the application schema.
+async function readBusiness<T>(read: (db: BusinessClient) => Promise<T>) {
   let client: Client | undefined;
   try {
-    if (
-      process.env.OKR_PGLITE === "1" ||
-      typeof operation !== "string" ||
-      !Object.hasOwn(queries, operation) ||
-      typeof id !== "string" ||
-      (!id && operation !== "byDepartment")
-    )
-      throw new Error();
+    if (process.env.OKR_PGLITE === "1") throw new Error();
     const app = endpoint(process.env.DATABASE_URL);
     const target = endpoint(process.env.OKR_QUERY_DATABASE_URL);
     if (
@@ -102,7 +131,7 @@ export async function queryBusiness(
     client = new Client({
       ...target,
       application_name: "okr-query",
-      options: "-c search_path=pg_catalog",
+      options: "-c search_path=pg_catalog,query_api -c jit=off",
       connectionTimeoutMillis: 3000,
       statement_timeout: 5000,
     });
@@ -125,30 +154,19 @@ export async function queryBusiness(
       access.db !== target.database
     )
       throw new Error();
-    let sql = queries[operation];
-    const values: (string | undefined)[] = [id];
-    if (pin && "owner" in pin) {
-      if (operation !== "statistics") throw new Error();
-      sql = filteredStatistics;
-      values.push(pin.owner, pin.dept);
-    } else if (pin && "snapshotId" in pin) {
-      sql += " AND snapshot_id=$2";
-      values.push(pin.snapshotId);
-      if (pin.reportId !== undefined) {
-        sql += " AND report_id=$3";
-        values.push(pin.reportId);
-      }
-    } else if (pin) {
-      sql += " AND log_id=$2";
-      values.push(pin.logId);
-    }
-    const result = await client.query(sql, values);
+    const result = await read(client);
     await client.query("COMMIT");
     if (disconnected) throw new Error();
-    return result.rows;
+    return result;
   } catch {
-    throw new Error("业务检索暂不可用");
+    throw new BusinessUnavailable("业务检索暂不可用");
   } finally {
     await client?.end().catch(() => {});
   }
 }
+
+export const businessQueries = {
+  read: readBusiness,
+  graph: (db: BusinessClient, id: string) =>
+    readSnapshotGraph(db, id, "member", true),
+};

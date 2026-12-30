@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -17,6 +18,7 @@ test("只读问答分别限定当前图和当前已发布报告，按报告口�
   await server.start();
   process.env.OKR_PGLITE = "1";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
+  syntheticQueries(t);
   process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
   const { query, pool } = await import("../lib/db");
   t.after(async () => {

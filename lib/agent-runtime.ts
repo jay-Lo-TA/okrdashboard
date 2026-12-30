@@ -1,3 +1,4 @@
+import { drafting } from "./chat-intent";
 import { z } from "zod";
 
 const id = z.string().min(1);
@@ -52,6 +53,8 @@ export function agentRoute(
 ): AgentRoute {
   const q = question.normalize("NFKC").replace(/\s/g, "");
   const depth = requestedDepth(q);
+  if (!restrictedProgress.test(q) && drafting(q))
+    return { mode: "legacy", depth: depth ?? "quick" };
   const across =
     /(?<![第十\d])[两二2](?:个?(?:统计)?(?:[期周]|星期)|份(?:已发布的?)?周报|版)/.test(
       q,

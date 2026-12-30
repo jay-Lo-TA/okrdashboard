@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -26,6 +27,7 @@ test("聊天输入在首次写入前判定", async (t) => {
       exec: (sql) => db.query(sql),
     });
     await db.query("COMMIT");
+    syntheticQueries(t);
     const origin = (process.env.APP_ORIGIN = "https://app.invalid");
     process.env.APP_ENCRYPTION_KEY = "a".repeat(64);
     const { chatPreflight } = await import("../lib/chat-api");

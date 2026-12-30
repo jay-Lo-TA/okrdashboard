@@ -16,6 +16,7 @@ import { lockReview } from "./week-publications";
 
 const keys = Object.keys(labels) as (keyof typeof labels)[];
 const categories = z.record(z.enum(keys), z.boolean());
+export type ChatCategories = z.infer<typeof categories>;
 const text = z.string().refine((s) => !!s.trim() && !s.includes("\0"));
 const counter = z.int().positive();
 const fields = {
@@ -115,6 +116,37 @@ function unavailable(): never {
   throw new HttpError(503, "无法核实对话策略，请检查配置");
 }
 
+export async function chatActor(
+  accountId: string,
+  conversationId: string,
+  token: string,
+  required: readonly (keyof ChatCategories)[] = [],
+) {
+  if (
+    !token ||
+    !z.uuid().safeParse(accountId).success ||
+    !z.uuid().safeParse(conversationId).success
+  )
+    return null;
+  const [account] = await query<{ id: string; role: "admin" | "member" }>(
+    `SELECT a.id,a.role FROM sessions s JOIN admins a ON s.admin_id=a.id
+      JOIN conversations c ON c.account_id=a.id
+      WHERE a.id=$1 AND c.id=$2 AND s.token_hash=$3 AND s.expires_at>now()
+        AND a.enabled AND NOT a.must_change_password
+        AND ($4::jsonb IS NULL OR EXISTS (SELECT FROM app_state
+          WHERE id=1 AND chat_policy->'categories' @> $4::jsonb))`,
+    [
+      accountId,
+      conversationId,
+      digest(token),
+      required.length
+        ? Object.fromEntries(required.map((k) => [k, true]))
+        : null,
+    ],
+  );
+  return account ?? null;
+}
+
 export async function readPublishedChatPolicy() {
   const [row] = await query("SELECT chat_policy FROM app_state WHERE id=1");
   const result = policy.safeParse(row?.chat_policy);
@@ -131,8 +163,9 @@ function enabledRules(list: Rule[]) {
 export async function reviewPublishedQuestion(
   question: string,
   signal: AbortSignal,
+  current?: Awaited<ReturnType<typeof readPublishedChatPolicy>>,
 ) {
-  const policy = await readPublishedChatPolicy();
+  const policy = current ?? (await readPublishedChatPolicy());
   const rules = enabledRules(policy.rules);
   if (!rules.length) return;
   const model = await getDefaultChatModel();

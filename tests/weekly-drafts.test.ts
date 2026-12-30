@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -46,6 +47,7 @@ test("S06 · 用冻结的观测生成待复核周稿", async (t) => {
   const origin = "http://localhost:3000";
   process.env.DATABASE_URL = `postgres://postgres:postgres@${server.getServerConn()}/postgres`;
   process.env.OKR_PGLITE = "1";
+  syntheticQueries(t);
   process.env.APP_ORIGIN = origin;
   process.env.APP_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   const { pool, query, transaction } = await import("../lib/db");

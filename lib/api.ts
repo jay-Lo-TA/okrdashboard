@@ -411,8 +411,8 @@ export async function handle(req: Request, parts: string[]) {
       if (parts.length === 1 && method === "POST") {
         const content = await memoryContent(req, user.id);
         const [memory] = await query(
-          `INSERT INTO memories(id,account_id,content)
-           SELECT $2,id,$3 FROM admins WHERE id=$1 AND memory_enabled FOR UPDATE
+          `INSERT INTO memories(id,account_id,content,direct_input)
+           SELECT $2,id,$3,true FROM admins WHERE id=$1 AND memory_enabled FOR UPDATE
            RETURNING id,content`,
           [user.id, randomUUID(), content],
         );

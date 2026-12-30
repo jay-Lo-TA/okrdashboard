@@ -1,3 +1,4 @@
+import { syntheticQueries } from "./chat-queries";
 // Explicit PostgreSQL rehearsal. Never use an existing cluster or run a legacy worker.
 import assert from "node:assert/strict";
 import { fork } from "node:child_process";
@@ -603,6 +604,7 @@ function log(
 
 async function rehearse(db: Client, old: Legacy, t: TestContext) {
   const { handle } = await import("../lib/api");
+  syntheticQueries(t);
   const { answerCalendarWeeks } = await import("../lib/chat-weekly");
   const call = (path: string, body?: object, cookie: string = token) =>
     handle(

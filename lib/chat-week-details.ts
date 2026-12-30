@@ -1,4 +1,4 @@
-import type { PoolClient } from "pg";
+import type { BusinessClient } from "./query-db";
 import { beijing } from "./chat-period";
 import { ownerLabel, pin, source } from "./chat-weeks";
 import type { WeekContext, WeekSource } from "./conversations";
@@ -36,7 +36,7 @@ function original(
 }
 
 export async function answerPeriodDetails(
-  db: PoolClient,
+  db: BusinessClient,
   now: Date,
   question: string,
   w: Published,

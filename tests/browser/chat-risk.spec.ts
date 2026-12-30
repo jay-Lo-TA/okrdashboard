@@ -6,6 +6,7 @@ import { PGLiteSocketServer } from "@electric-sql/pglite-socket";
 import { test, expect, type Page } from "@playwright/test";
 import { Client } from "pg";
 import { applyMigrations } from "../../lib/migrations";
+import { progressViews } from "../chat-queries";
 import { agentNow, seedAgent } from "../agent-fixtures";
 
 // The clock and synthetic accounts are private to this Next process.
@@ -30,6 +31,7 @@ test.beforeAll(async ({ request }) => {
       },
     },
   ]);
+  await progressViews(db, agentNow);
   server = new PGLiteSocketServer({
     db,
     host: "127.0.0.1",
@@ -48,6 +50,10 @@ test.beforeAll(async ({ request }) => {
     [
       "--import",
       "data:text/javascript," + encodeURIComponent(clock),
+      "--import",
+      "tsx",
+      "--import",
+      "./tests/chat-preload.ts",
       "node_modules/next/dist/bin/next",
       "start",
       "-H",

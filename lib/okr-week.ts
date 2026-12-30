@@ -92,7 +92,8 @@ export async function readWeek(db: Connection, versionId: string) {
      FROM okr_week_logs w JOIN okr_week_hits h USING(version_id,log_id,log_snapshot_id)
      JOIN okr_logs l ON l.snapshot_id=w.log_snapshot_id AND l.record_id=w.log_id
      JOIN okr_log_krs k ON k.snapshot_id=l.snapshot_id AND k.log_id=l.record_id AND k.kr_id=h.kr_id
-     WHERE w.version_id=$1 GROUP BY l.snapshot_id,l.record_id,w.version_id,w.log_id ORDER BY w.position`,
+     WHERE w.version_id=$1 GROUP BY l.snapshot_id,l.record_id,w.version_id,w.log_id,w.position,w.log_created_at,w.creation_snapshot_id,
+       l.body,l.author,l.business_date,l.reported_progress,l.filled_at,l.filled_at_raw,l.filled_at_precision,l.filled_at_source,l.filled_at_timezone,l.time_missing_reason ORDER BY w.position`,
       [version.id],
     )
   ).rows as Evidence[];
