@@ -1194,3 +1194,99 @@ pre {
   background: #fff4de;
   color: #8a510f;
 }
+
+.chat-access {
+  overflow-wrap: anywhere;
+}
+.chat-access .panel {
+  padding-block: 8px 18px;
+}
+.access-title,
+.access-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 128px 138px;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.access-title,
+.access-option p,
+.access-actions span {
+  font-size: 13px;
+  color: var(--muted);
+}
+.access-option p {
+  margin: 2px 0 0;
+}
+.access-option label {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  padding: 7px 6px;
+  margin-left: -6px;
+  cursor: pointer;
+}
+.access-option input {
+  width: 17px;
+  height: 17px;
+  margin: 0 8px 0 0;
+  accent-color: var(--accent);
+}
+.access-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 16px;
+}
+.access-actions span {
+  margin-right: auto;
+}
+.chat-access .secondary {
+  margin: 0;
+}
+.chat-access .notice {
+  margin: 16px 0 0;
+}
+.chat-access .error p {
+  color: inherit;
+}
+.chat-access dialog {
+  color: inherit;
+  width: min(520px, 92vw);
+  max-height: 85dvh;
+  padding: 22px;
+  border: 0;
+  border-radius: 13px;
+  overscroll-behavior: contain;
+}
+.chat-access dialog::backdrop {
+  background: rgb(16 38 31 / 38%);
+}
+.access-mobile {
+  display: none;
+}
+@media (max-width: 800px) {
+  .access-title,
+  .access-option {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    font-size: 13px;
+  }
+  .access-option > div,
+  .access-title strong {
+    grid-column: 1 / -1;
+    font-size: 14px;
+  }
+  .access-mobile {
+    display: inline;
+  }
+  .access-option .badge {
+    white-space: normal;
+  }
+  .access-actions span {
+    width: 100%;
+  }
+}
