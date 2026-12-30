@@ -15,10 +15,15 @@ import { weeklySnapshot, weeklySource } from "./database-fixtures";
 
 export const agentNow = new Date("2026-12-28T12:00:00+08:00");
 
+type SeedConnection = Parameters<typeof writeSnapshot>[0];
+
 export async function seedAgent(
-  db: PGlite,
+  db: SeedConnection & {
+    transaction<T>(fn: (tx: SeedConnection) => Promise<T>): Promise<T>;
+  },
   secondUpdate = false,
   extraUpdates: RecordRow[] = [],
+  now = agentNow,
 ) {
   async function home(name: string, role = "member") {
     const accountId = randomUUID(),
@@ -52,10 +57,14 @@ export async function seedAgent(
     "INSERT INTO sync_schedule(purpose,source_key,config_id) VALUES('friday',$1,$2)",
     [key, config],
   );
+  // Keep four periods available when a native view uses the database clock.
+  const anchor = new Date(now);
+  anchor.setUTCHours(23, 0, 0, 0);
+  anchor.setUTCDate(anchor.getUTCDate() - 25);
   await db.query(
     `INSERT INTO okr_week_rules(source_key,rule_version,rule_number,weekday,cutoff_time,statuses,boundary_version,coverage_version,effective_at,first_cutoff)
-    VALUES($1,'weekly:agent',1,5,'07:00','["进行中"]','shanghai-week-v1','log-created-v1','2026-12-04 07:00+08','2026-12-11 07:00+08')`,
-    [key],
+    VALUES($1,'weekly:agent',1,$3,'07:00','["进行中"]','shanghai-week-v1','log-created-v1',$2,$2::timestamptz + interval '168 hours')`,
+    [key, anchor.toISOString(), (anchor.getUTCDay() + 1) % 7],
   );
   const calendar = await readWeekCalendar(db, key);
   const releases = [];
@@ -69,7 +78,7 @@ export async function seedAgent(
       "尚未开始",
     ],
   ];
-  const periods = calendar.axis(calendar.at(agentNow), 4);
+  const periods = calendar.axis(calendar.at(now), 4);
   for (const [i, p] of periods.entries()) {
     const { start, end, cutoffDate } = p;
     const snapshotId = randomUUID(),
@@ -91,7 +100,7 @@ export async function seedAgent(
           : Date.parse(end) - (i === 3 && j === 2 ? 0 : 1);
       return {
         record_id: "log-" + i + kr,
-        created_time: i === 3 ? +agentNow - 3600000 : date,
+        created_time: i === 3 ? +now - 3600000 : date,
         fields: {
           krIds: [kr],
           date,
@@ -108,9 +117,9 @@ export async function seedAgent(
     const input = normalize(weeklySource, raw, {});
     input.sourceKey = key;
     input.graph.snapshot.readStartedAt =
-      i === 3 ? new Date(+agentNow - 120000).toISOString() : end;
+      i === 3 ? new Date(+now - 120000).toISOString() : end;
     input.graph.snapshot.extractedAt = input.extractedAt = new Date(
-      i === 3 ? +agentNow - 60000 : Date.parse(end) + 60000,
+      i === 3 ? +now - 60000 : Date.parse(end) + 60000,
     ).toISOString();
     await db.transaction((tx) => writeSnapshot(tx, snapshotId, input, config));
     const metadata = {
@@ -135,7 +144,7 @@ export async function seedAgent(
     });
     if (i !== 3) {
       const week = await db.transaction((tx) =>
-        archivePeriod(tx, { snapshotId, sourceKey: key, cutoffDate }, agentNow),
+        archivePeriod(tx, { snapshotId, sourceKey: key, cutoffDate }, now),
       );
       if (week.status !== "complete") throw Error(JSON.stringify(week.gaps));
       const { grouped } = projectSelection(input.graph.nodes, week, true);
