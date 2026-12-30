@@ -27,6 +27,7 @@ export async function chat(
   transport: typeof fetch = fetch,
   options: {
     structured?: boolean;
+    maxTokens?: number;
     timeoutMs?: number;
     signal?: AbortSignal;
     trace?: TrialCall;
@@ -76,6 +77,7 @@ export async function chat(
               : {}),
           }
         : {}),
+      ...(options.maxTokens && { max_tokens: options.maxTokens }),
     });
     if (trace) trace.request = JSON.parse(body);
     const response = await transport(

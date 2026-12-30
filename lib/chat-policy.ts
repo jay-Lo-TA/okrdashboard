@@ -4,7 +4,13 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { HttpError } from "./auth";
 import { labels } from "./chat-access";
-import { query, transaction } from "./db";
+import {
+  evaluateRules,
+  restrictedInput,
+  ReviewFailure,
+  withinReviewLimit,
+} from "./chat-review";
+import { getDefaultChatModel, query, transaction } from "./db";
 import { digest } from "./security";
 import { lockReview } from "./week-publications";
 
@@ -50,6 +56,7 @@ const trials = z.strictObject({
   binding: z.string(),
   passed: z.array(z.string()),
   pending: z.uuid().optional(),
+  completed: z.uuid().optional(),
 });
 const state = z.strictObject({
   published: policy,
@@ -57,6 +64,7 @@ const state = z.strictObject({
   preview: z.string().nullable(),
   trials: trials.nullable(),
   modelId: z.uuid().nullable(),
+  modelVersion: counter.nullable(),
 });
 type State = z.infer<typeof state>;
 type Base = z.infer<typeof base>;
@@ -70,11 +78,36 @@ type Reviewer = {
     question: string,
     rules: readonly Omit<Rule, "reply">[],
     modelId: string,
+    options:
+      "control" | { version: number; signal: AbortSignal; retiring: boolean },
   ): Promise<string | null>;
 };
 export const policyReview = {
   current(): Reviewer | null {
-    return null;
+    // One selector per trial. Independent checks read only the validated batch.
+    let checks: ((ruleId: string, question: string) => boolean) | undefined;
+    return {
+      version: "semantic-v2",
+      async select(question, rules, modelId, options) {
+        if (options === "control") {
+          if (!checks) throw new Error();
+          return checks(rules[0].id, question) ? rules[0].id : null;
+        }
+        if (!rules.length) return null;
+        const model = await getDefaultChatModel();
+        if (model?.id !== modelId || model.version !== options.version)
+          unavailable();
+        const result = await evaluateRules(
+          question,
+          rules,
+          options.signal,
+          model.data,
+          options.retiring,
+        );
+        checks = result.checks;
+        return result.selected;
+      },
+    };
   },
 };
 
@@ -89,13 +122,40 @@ export async function readPublishedChatPolicy() {
   return result.data;
 }
 
+function enabledRules(list: Rule[]) {
+  return list
+    .filter((r) => r.enabled)
+    .sort((a, b) => b.priority - a.priority || a.order - b.order);
+}
+
+export async function reviewPublishedQuestion(
+  question: string,
+  signal: AbortSignal,
+) {
+  const policy = await readPublishedChatPolicy();
+  const rules = enabledRules(policy.rules);
+  if (!rules.length) return;
+  const model = await getDefaultChatModel();
+  if (!model) unavailable();
+  try {
+    const { selected } = await withinReviewLimit(signal, (limit) =>
+      evaluateRules(question, rules, limit, model.data),
+    );
+    return rules.find((r) => r.id === selected)?.reply;
+  } catch (error) {
+    signal.throwIfAborted();
+    if (!(error instanceof ReviewFailure)) throw error;
+    console.warn("语义审核故障", error.message);
+  }
+}
+
 async function load(db: PoolClient, write?: { actor: Actor; input: Base }) {
   if (write) await lockReview(db, write.actor.id, write.actor.session);
   const { rows } = await db.query(
     `SELECT chat_policy AS published,chat_draft AS draft,
     chat_policy_preview AS preview,chat_policy_trials AS trials,
-    (SELECT id FROM configurations WHERE id=chat_model_id AND kind='model') AS "modelId"
-    FROM app_state WHERE id=1`,
+    c.id AS "modelId",c.version AS "modelVersion"
+    FROM app_state a LEFT JOIN configurations c ON c.id=a.chat_model_id AND c.kind='model' WHERE a.id=1`,
   );
   const result = state.safeParse(rows[0]);
   if (!result.success) unavailable();
@@ -119,10 +179,11 @@ function binding(s: State, reviewer: Reviewer | null) {
   return reviewer && s.modelId
     ? digest(
         JSON.stringify([
-          "policy-trials-v2",
+          "policy-trials-v4",
           s.published,
           s.draft,
           s.modelId,
+          s.modelVersion,
           reviewer.version,
         ]),
       )
@@ -251,7 +312,77 @@ export function publishChatPolicy(raw: unknown, actor: Actor) {
   });
 }
 
-export async function testChatPolicy(raw: unknown, actor: Actor) {
+export async function testChatPolicy(
+  raw: unknown,
+  actor: Actor,
+  signal = new AbortController().signal,
+) {
+  try {
+    // Only provisional writes may race the deadline. Await the actual
+    // confirmation, including COMMIT, before reporting any publication credit.
+    const { pending, key, input, checkActive, ...result } =
+      await withinReviewLimit(signal, (limit, check) =>
+        runTrial(raw, actor, limit, check),
+      );
+    const verify = async (db: PoolClient) => {
+      const s = await load(db, { actor, input });
+      if (
+        s.trials?.completed !== pending ||
+        s.trials.pending ||
+        s.trials.binding !== key ||
+        binding(s, policyReview.current()) !== key ||
+        !isDeepStrictEqual(s.trials.passed, result.passed)
+      )
+        throw new HttpError(409, "试测或模型已更新，请重新试测");
+    };
+    let committing = false;
+    try {
+      await transaction(async (db) => {
+        await boundWait(db, checkActive());
+        await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+        const saved = await db.query(
+          `UPDATE app_state SET chat_policy_trials=chat_policy_trials-'pending'||jsonb_build_object('completed',$1::text)
+           WHERE id=1 AND chat_policy_trials->>'pending'=$1 AND chat_policy_trials->>'binding'=$2`,
+          [pending, key],
+        );
+        if (!saved.rowCount)
+          throw new HttpError(409, "试测或模型已更新，请重新试测");
+        await boundWait(db, checkActive());
+        await verify(db);
+        // Past this point cancellation cannot undo a successful COMMIT.
+        checkActive();
+        committing = true;
+      });
+    } catch (error) {
+      if (!committing) throw error;
+      // A lost reply can mean either outcome. Reacquire the row lock and
+      // require this exact attempt and revision, not merely the same score.
+      await transaction(async (db) => {
+        await boundWait(db, 2000);
+        await verify(db);
+      }).catch(() => {
+        throw new HttpError(503, "未能确认试测结果，请刷新后重新试测");
+      });
+    }
+    return result;
+  } catch (error) {
+    if (error instanceof HttpError || error instanceof z.ZodError) throw error;
+    throw new HttpError(503, "规则试测失败，请重新试测");
+  }
+}
+
+function boundWait(db: PoolClient, ms: number) {
+  return db.query("SELECT set_config('statement_timeout',$1,true)", [
+    String(ms),
+  ]);
+}
+
+async function runTrial(
+  raw: unknown,
+  actor: Actor,
+  signal: AbortSignal,
+  checkActive: () => number,
+) {
   const input = base.extend({ question: text }).parse(raw);
   const reviewer = policyReview.current();
   if (!reviewer) throw new HttpError(503, "语义审核未接入，不能试测");
@@ -259,19 +390,22 @@ export async function testChatPolicy(raw: unknown, actor: Actor) {
   // Invalidate prior success before leaving the transaction. Never hold
   // the application state lock across a call to the evaluator.
   const start = await transaction(async (db) => {
+    await boundWait(db, checkActive());
     const s = await load(db, { actor, input });
+    checkActive();
     const key = binding(s, reviewer);
-    if (!key || !s.modelId) throw new HttpError(503, "请先配置默认对话模型");
+    if (!key || !s.modelId || !s.modelVersion)
+      throw new HttpError(503, "请先配置默认对话模型");
     await db.query("UPDATE app_state SET chat_policy_trials=$1 WHERE id=1", [
       { binding: key, passed: [], pending },
     ]);
     return {
       key,
       modelId: s.modelId,
-      enabled: s.draft.rules
-        .filter((r) => r.enabled)
-        .sort((a, b) => b.priority - a.priority || a.order - b.order)
-        .map(({ reply, ...criteria }) => criteria),
+      version: s.modelVersion,
+      enabled: enabledRules(s.draft.rules).map(
+        ({ reply, ...criteria }) => criteria,
+      ),
       examples: requirements(s).filter(
         (item) => item.question === input.question,
       ),
@@ -281,17 +415,21 @@ export async function testChatPolicy(raw: unknown, actor: Actor) {
   let ruleId: string | null;
   let remaining: string | null = null;
   try {
+    checkActive();
+    if (restrictedInput(input.question)) throw new Error();
+    const retiring = start.examples.some((item) => item.retiring);
     ruleId = await reviewer.select(
       input.question,
       start.enabled,
       start.modelId,
+      { signal, version: start.version, retiring },
     );
     // Either original example may still match. Cross-check the full decision
     // against the first independently matching rule in server priority order.
-    if (start.examples.some((item) => item.retiring)) {
+    if (retiring) {
       for (const candidate of start.enabled) {
         const check = (question: string) =>
-          reviewer.select(question, [candidate], start.modelId);
+          reviewer.select(question, [candidate], start.modelId, "control");
         const match = await check(input.question);
         // A constant answer must not corroborate itself. Use the candidate's
         // opposite example as a control, never as publication credit.
@@ -313,12 +451,14 @@ export async function testChatPolicy(raw: unknown, actor: Actor) {
     throw new HttpError(503, "规则试测失败，请重新试测");
   }
   return transaction(async (db) => {
+    await boundWait(db, checkActive());
     const s = await load(db, { actor, input });
     if (
       s.trials?.pending !== pending ||
       start.key !== binding(s, policyReview.current())
     )
       throw new HttpError(409, "试测或模型已更新，请重新试测");
+    checkActive();
     const selected = s.draft.rules.find((r) => r.enabled && r.id === ruleId);
     if (ruleId !== null && !selected)
       throw new HttpError(503, "规则试测返回无效编号，请重新试测");
@@ -330,9 +470,14 @@ export async function testChatPolicy(raw: unknown, actor: Actor) {
       ? [...new Set([...start.verified, ...examples.map((item) => item.key)])]
       : [];
     await db.query("UPDATE app_state SET chat_policy_trials=$1 WHERE id=1", [
-      { binding: start.key, passed: verified },
+      { binding: start.key, passed: verified, pending },
     ]);
+    checkActive();
     return {
+      pending,
+      key: start.key,
+      input,
+      checkActive,
       ruleId,
       reply: selected?.reply ?? null,
       matchedExpectation: examples.length ? matches : null,

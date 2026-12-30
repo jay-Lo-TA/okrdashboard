@@ -123,6 +123,20 @@ const memoryInput = z.strictObject({
 async function memoryContent(req: Request, accountId: string) {
   const { content } = memoryInput.parse(await req.json().catch(() => null));
   if (blockedMemory(content)) throw new HttpError(403, "该内容不能保存为记忆");
+  // Compare withheld questions locally so a copied original never becomes a SQL argument.
+  const checks = await query(
+    `SELECT a.request_id,i.fingerprint,a.content FROM chat_input_checks i
+     JOIN chat_messages a ON a.id=i.answer_id WHERE a.account_id=$1`,
+    [accountId],
+  );
+  if (
+    checks.some(
+      (row) =>
+        row.content.trim() === content ||
+        digest(accountId + row.request_id + content) === row.fingerprint,
+    )
+  )
+    throw new HttpError(403, "该内容不能保存为记忆");
   // Older clients submit plain text, including excerpts from the chat.
   const [copy] = await query(
     `SELECT 1 FROM (VALUES ($2::text)) m(content) WHERE ${riskMemoryCopy}`,
@@ -464,7 +478,8 @@ export async function handle(req: Request, parts: string[]) {
       const actor = { id: user.id, session: digest(cookie(req)) };
       const input = await req.json().catch(() => null);
       if (parts[2] === "draft") return json(await saveChatDraft(input, actor));
-      if (parts[2] === "test") return json(await testChatPolicy(input, actor));
+      if (parts[2] === "test")
+        return json(await testChatPolicy(input, actor, req.signal));
       if (parts[2] === "preview")
         return json(await previewChatPolicy(input, actor));
       if (parts[2] === "publish")

@@ -3,8 +3,8 @@ import { analyzeRisk, type RiskDisplay } from "./agent-risk";
 import { quickRate } from "./agent-runtime";
 import { cookie, currentAccount, getSession, HttpError } from "./auth";
 import { answerQuestion } from "./chat-answer";
-import { blockedReply, blockedQuestion, passwordHelp } from "./chat-input";
-import { readPublishedChatPolicy } from "./chat-policy";
+import { blockedQuestion, passwordHelp } from "./chat-input";
+import { reviewPublishedQuestion } from "./chat-policy";
 import {
   acceptQuestion,
   finishAnswer,
@@ -81,11 +81,9 @@ function failure(error: unknown, signal: AbortSignal) {
 // Only locally permitted, unrestricted questions can enter online review.
 export const chatPreflight = {
   async review(content: string, signal: AbortSignal) {
-    await readPublishedChatPolicy().catch(() => {
+    return reviewPublishedQuestion(content, signal).catch(() => {
       throw new Error("无法核实对话策略");
     });
-    signal.throwIfAborted();
-    return passwordHelp(content);
   },
 };
 
@@ -119,7 +117,7 @@ export async function sendChat(req: Request, accountId: string) {
         line({
           type: "done",
           status: turn.status,
-          content: turn.blocked ? blockedReply : "",
+          content: turn.blocked ? turn.savedReply : "",
           sources: [],
           noMemory: true,
         }),
@@ -210,29 +208,36 @@ export async function sendChat(req: Request, accountId: string) {
               ...run.value,
             };
           } else {
+            if (turn.protectedTurn && !quickRate(turn.content))
+              throw new Error("请新建对话");
             const aborted = new Promise<never>((_, reject) =>
               signal.addEventListener("abort", () => reject(signal.reason), {
                 once: true,
               }),
             );
-            const help = await Promise.race([
-              chatPreflight.review(turn.content, signal),
+            const reply = await Promise.race([
+              turn.protectedTurn
+                ? undefined
+                : chatPreflight.review(turn.content, signal),
               aborted,
             ]);
             if ((await currentAccount(req))?.id !== accountId)
               controller.abort();
             signal.throwIfAborted();
             if (
+              !reply &&
               turn.withheld &&
               !(await acceptQuestion(accountId, turn, signal))
             )
               controller.abort();
             signal.throwIfAborted();
+            const help = reply ?? passwordHelp(turn.content);
             result = help
               ? {
                   status: "completed" as const,
                   kind: "answer" as const,
                   content: help,
+                  blocked: !!reply,
                   sources: [],
                 }
               : {
@@ -271,11 +276,16 @@ export async function sendChat(req: Request, accountId: string) {
                 drafts: [],
               }
           : undefined;
-        const saved = await finishAnswer(accountId, turn, {
-          ...result,
-          agent,
-          context,
-        });
+        const saved = await finishAnswer(
+          accountId,
+          turn,
+          {
+            ...result,
+            agent,
+            context,
+          },
+          signal,
+        );
         if (!disconnected) {
           if (turn.risk) {
             const current = saved && !signal.aborted ? await replay() : null;
@@ -301,7 +311,18 @@ export async function sendChat(req: Request, accountId: string) {
             !signal.aborted
           ) {
             const { status, kind, content, sources } = result;
-            emit({ type: "done", status, kind, content, sources });
+            emit({
+              type: "done",
+              status,
+              kind,
+              content,
+              sources,
+              ...("blocked" in result &&
+                result.blocked && {
+                  question: blockedQuestion,
+                  noMemory: true,
+                }),
+            });
           } else
             emit({
               type: "done",
