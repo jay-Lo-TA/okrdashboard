@@ -404,6 +404,9 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
         }
         // Also prove table ACLs independently of the schema fence.
         await admin.query("GRANT USAGE ON SCHEMA public TO okr_query");
+        const lookup = "SELECT * FROM public.chat_memory_matches(NULL,'{}')";
+        assert.deepEqual((await app.query(lookup)).rows, []);
+        await assert.rejects(reader.query(lookup), { code: "42501" });
         for (const table of sensitive)
           await assert.rejects(reader.query("SELECT * FROM public." + table), {
             code: "42501",
