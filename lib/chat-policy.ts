@@ -246,17 +246,24 @@ function requirements({ published, draft }: State) {
   });
 }
 
-function passed(s: State) {
-  return s.trials?.binding === binding(s, policyReview.current()) &&
-    !s.trials.pending
-    ? s.trials.passed
-    : [];
+function currentTrial(s: State) {
+  return s.trials?.completed &&
+    !s.trials.pending &&
+    s.trials.binding === binding(s, policyReview.current())
+    ? s.trials
+    : undefined;
 }
 
 export function readChatPolicy() {
   return transaction(async (db) => {
     const s = await load(db);
-    return { published: s.published, draft: s.draft, passed: passed(s) };
+    const trial = currentTrial(s);
+    return {
+      published: s.published,
+      draft: s.draft,
+      passed: trial?.passed ?? [],
+      ...(trial && { trialId: trial.completed }),
+    };
   });
 }
 
@@ -329,7 +336,7 @@ export function publishChatPolicy(raw: unknown, actor: Actor) {
       throw new HttpError(400, "没有待发布的变更");
     if (changes.length && s.preview !== previewBinding(s, actor.session))
       throw new HttpError(409, "请先预览当前草稿的数据权限变更");
-    const verified = passed(s);
+    const verified = currentTrial(s)?.passed ?? [];
     if (needed.some((item) => !verified.includes(item.key)))
       throw new HttpError(409, "请重新试测变更规则的正反例");
     const published = {
@@ -397,7 +404,7 @@ export async function testChatPolicy(
         throw new HttpError(503, "未能确认试测结果，请刷新后重新试测");
       });
     }
-    return result;
+    return { ...result, trialId: pending };
   } catch (error) {
     if (error instanceof HttpError || error instanceof z.ZodError) throw error;
     throw new HttpError(503, "规则试测失败，请重新试测");
@@ -416,7 +423,9 @@ async function runTrial(
   signal: AbortSignal,
   checkActive: () => number,
 ) {
-  const input = base.extend({ question: text }).parse(raw);
+  const input = base
+    .extend({ question: text, restartFrom: z.uuid().optional() })
+    .parse(raw);
   const reviewer = policyReview.current();
   if (!reviewer) throw new HttpError(503, "语义审核未接入，不能试测");
   const pending = randomUUID();
@@ -429,9 +438,27 @@ async function runTrial(
     const key = binding(s, reviewer);
     if (!key || !s.modelId || !s.modelVersion)
       throw new HttpError(503, "请先配置默认对话模型");
-    await db.query("UPDATE app_state SET chat_policy_trials=$1 WHERE id=1", [
-      { binding: key, passed: [], pending },
-    ]);
+    const previous = currentTrial(s)?.passed ?? [];
+    if (input.restartFrom && input.restartFrom !== s.trials?.completed)
+      throw new HttpError(409, "试测已更新，请刷新后重试");
+    await db.query("SAVEPOINT trial_start");
+    try {
+      await db.query("SET CONSTRAINTS ALL IMMEDIATE");
+      const saved = await db.query(
+        "UPDATE app_state SET chat_policy_trials=$1 WHERE id=1",
+        [{ binding: key, passed: [], pending }],
+      );
+      if (!saved.rowCount) throw new Error();
+    } catch (error) {
+      if (!previous.length) throw error;
+      // Keep the row lock. If the trial column cannot be written, invalidate
+      // both bindings by advancing only the revision of the unchanged draft.
+      await db.query("ROLLBACK TO SAVEPOINT trial_start");
+      await db.query("UPDATE app_state SET chat_draft=$1 WHERE id=1", [
+        { ...s.draft, revision: s.draft.revision + 1 },
+      ]);
+      return null;
+    }
     return {
       key,
       modelId: s.modelId,
@@ -442,9 +469,10 @@ async function runTrial(
       examples: requirements(s).filter(
         (item) => item.question === input.question,
       ),
-      verified: passed(s),
+      verified: input.restartFrom ? [] : previous,
     };
   });
+  if (!start) throw new HttpError(503, "规则试测失败，请重新试测正反例");
   let ruleId: string | null;
   let remaining: string | null = null;
   try {

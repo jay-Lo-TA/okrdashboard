@@ -557,6 +557,52 @@ test("按管理员发布的规则审核输入", async (t) => {
         },
       );
       await t.test(
+        "试测首次写入回滚后旧资格失效，重试必须核实两侧",
+        async () => {
+          await seed();
+          await save([{ ...a, reply: "新文案" }, b, low]);
+          output = { matches: [a.id] };
+          await trial(a.positive);
+          output = { matches: [] };
+          await trial(a.negative);
+          const before = await policy();
+          assert.equal(before.passed.length, 2);
+          assert.ok(before.trialId);
+          await policy(
+            "test",
+            { ...base, question: a.positive, restartFrom: randomUUID() },
+            409,
+          );
+          assert.deepEqual(await policy(), before);
+          const calls = requests.length;
+          await db.query(`CREATE FUNCTION interrupt_trial() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN RAISE EXCEPTION 'interrupted'; END $$;
+          CREATE TRIGGER interrupted BEFORE UPDATE OF chat_policy_trials ON app_state
+          FOR EACH ROW EXECUTE FUNCTION interrupt_trial()`);
+          try {
+            await trial(a.positive, 503);
+          } finally {
+            await db.query(
+              "DROP TRIGGER interrupted ON app_state; DROP FUNCTION interrupt_trial()",
+            );
+          }
+          assert.equal(requests.length, calls);
+          const after = await policy();
+          assert.deepEqual(after.published, before.published);
+          assert.deepEqual(after.draft.rules, before.draft.rules);
+          assert.deepEqual(after.draft.categories, before.draft.categories);
+          assert.deepEqual(after.passed, []);
+          await publish(409);
+          base.revision = after.draft.revision;
+          await publish(409);
+          assert.equal((await trial(a.negative)).passed.length, 1);
+          await publish(409);
+          output = { matches: [a.id] };
+          assert.equal((await trial(a.positive)).passed.length, 2);
+          await publish();
+        },
+      );
+      await t.test(
         "判定返回时已超过截止时间也不能保存试测资格",
         async (sub) => {
           await seed();
