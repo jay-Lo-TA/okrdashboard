@@ -52,6 +52,7 @@ export function requestParts(content: string) {
     )
   )
     return { material: content };
+  if (authorCountPeriod(content)) return { material: "" };
   const material = text
     .replace(/[^,;。!?\n]+/gu, (clause) =>
       styleInstruction.test(clause.replace(/\s/g, "")) ? "" : clause,
@@ -101,6 +102,38 @@ export function requestParts(content: string) {
 export function weeklyFollow(q: string) {
   return relative.test(q) || relative.test(q.replace(polite, ""));
 }
+
+// Only a complete, unqualified headcount request may omit scope selection.
+export function authorCountPeriod(question: string) {
+  const team = /^(?:全团队|全员|团队|大家|所有人|公司)?/;
+  const q = question
+    .normalize("NFKC")
+    .replace(/\s/g, "")
+    .replace(polite, "")
+    .replace(/^(?:统计|查下|快查|算一下)/, "")
+    .replace(team, "");
+  const period = q.match(
+    /^(?:[本这上]一?个?(?:周|星期|统计周|统计期)|本期|上期|最新一期)/,
+  )?.[0];
+  if (!period) return;
+  const metric = q
+    .slice(period.length)
+    .replace(/^的?/, "")
+    .replace(team, "")
+    .replace(/(?:呢|吗)?[?。!]*$/, "")
+    .replace(
+      /(?:一共|总共|共)?有?(?:几|多少)(?:个?人|位(?:同事|成员|员工))/,
+      "几人",
+    )
+    .replace(/(?:已经|已)?(?:填写|填报|提交|写|上报|填)(?:了|过|完了?)?/, "填")
+    .replace(/(?:进度|周)日志/, "日志");
+  if (
+    /^(?:几人填日志|日志几人填|填日志的?几人)$/.test(metric) ||
+    /^(?:日志的?填|填日志的?)人(?:数(?:(?:是|有)?多少)?|有多少)$/.test(metric)
+  )
+    return /^[本这]/.test(period) && period !== "本期" ? "current" : "latest";
+}
+
 export function asksSelf(q: string) {
   const subject = q.replace(/(?:帮|给|告诉)我(?!的)/g, "");
   return /(?:我(?:自己)?|本人|自己)(?:的|所)?(?:OKR|KR|关键结果|负责|名下|的呢|部门|[本这上下]周|填报|填写|进度|完成情况)|(?:只看|仅看)(?:我|本人|自己)/i.test(

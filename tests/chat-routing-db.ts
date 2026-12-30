@@ -161,6 +161,50 @@ test("首页取数的会话、访问类别和实际只读身份", async (t) => {
           reads: reads.map((c) => String(c.arguments[0])).join(" "),
         };
       }
+      await t.test("按统计周核实已发布日志的填报人数", async () => {
+        const current = await ask(first, "本周有几个人填写了进度日志");
+        assert.match(current.content, /尚未截止.*无法核实.*人数/);
+        assert.doesNotMatch(current.content, /0 人|负责人|PRIVATE/);
+        assert.doesNotMatch(
+          current.reads,
+          /progress_logs|okr_logs|author_counts/,
+        );
+        assert.equal(calls.length, 0);
+        const prior = await ask(first, "请问上周有多少人填报了进度日志？");
+        assert.match(prior.content, /1 人/);
+        assert.equal(prior.sources[0].versionId, releases[2].reportId);
+        assert.match(prior.reads, /query_api.author_counts/);
+        assert.doesNotMatch(
+          prior.reads,
+          /progress_logs|okr_logs|report_page_krs/,
+        );
+        assert.equal(calls.length, 0);
+        const {
+          rows: [saved],
+        } = await root.query(
+          "SELECT reuse_scope AS scope FROM chat_messages WHERE conversation_id=$1 AND role='assistant'",
+          [prior.conversationId],
+        );
+        assert.deepEqual(saved.scope.required.sort(), [
+          "logs",
+          "people",
+          "statistics",
+        ]);
+        for (const category of ["people", "statistics", "logs"]) {
+          const set = (enabled: boolean) =>
+            root.query(
+              "UPDATE app_state SET chat_policy=jsonb_set(chat_policy,ARRAY['categories',$1],to_jsonb($2::boolean))",
+              [category, enabled],
+            );
+          await set(false);
+          const closed = await ask(admin, "上周进度日志的填写人数是多少？");
+          assert.match(closed.content, /未开放/);
+          assert.equal(closed.reads, "");
+          assert.equal(calls.length, 0);
+          await set(true);
+        }
+        await root.query("DELETE FROM chat_limits");
+      });
       const free = await ask(first, "帮我本周安排一个阅读计划");
       assert.equal(free.reads, "");
       assert.deepEqual(free.sources, []);
@@ -350,6 +394,14 @@ test("首页取数的会话、访问类别和实际只读身份", async (t) => {
         [version, admin.accountId],
       );
       await root.query("UPDATE app_state SET report_id=$1", [version]);
+      const scope = await ask(first, "这周进度日志填报人数是多少？");
+      assert.match(
+        scope.content,
+        /尚未截止.*无法核实.*按日报告.*2026-10-26 至 2026-11-01/,
+      );
+      assert.equal(scope.sources[0].versionId, version);
+      assert.doesNotMatch(scope.reads, /author_counts|progress_logs|okr_logs/);
+      assert.equal(calls.length, 0);
       plan = { kind: "stats", owner: "负责人" };
       const filtered = await ask(second, "当前已发布报告负责人还没填哪些");
       assert.match(
@@ -390,6 +442,29 @@ test("首页取数的会话、访问类别和实际只读身份", async (t) => {
       assert.notEqual(revoked.status, "completed");
       assert.deepEqual(revoked.sources, []);
       withdraw = undefined;
+      await root.query("DELETE FROM chat_limits");
+      await root.query(
+        "UPDATE okr_log_authors SET person_id=NULL WHERE log_id LIKE 'log-2%'",
+      );
+      const unknown = await ask(first, "上周有几个人填写了进度日志");
+      assert.match(unknown.content, /身份.*无法核实/);
+      assert.doesNotMatch(unknown.content, /0 人/);
+      await root.query(
+        "UPDATE okr_logs SET body=' ' WHERE record_id LIKE 'log-2%'",
+      );
+      const zero = await ask(first, "上周有几个人填写了进度日志");
+      assert.match(zero.content, /已核实 0 人/);
+      assert.equal(zero.sources[0].versionId, releases[2].reportId);
+      await root.query("DELETE FROM publications WHERE report_id=$1", [
+        releases[2].reportId,
+      ]);
+      const unpublished = await ask(first, "上周有几个人填写了进度日志");
+      assert.match(unpublished.content, /暂无已发布数据.*无法核实/);
+      assert.doesNotMatch(unpublished.content, /0 人/);
+      assert.doesNotMatch(
+        unpublished.reads,
+        /author_counts|progress_logs|okr_logs/,
+      );
       delete process.env.OKR_QUERY_DATABASE_URL;
       const down = await ask(second, "查本周填写率");
       assert.match(down.error, /业务检索暂不可用/);
