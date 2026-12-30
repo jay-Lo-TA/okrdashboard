@@ -13,7 +13,7 @@ BEGIN
 
   -- A completed removal leaves the database and schema defaults hardened.
   IF reader IS NULL AND view_owner IS NULL AND api IS NULL THEN
-    IF to_regclass('public.schema_migrations') IS NULL
+    IF to_regclass('public.schema_migrations') IS NULL OR to_regclass('public.query_week_counts') IS NOT NULL
       OR EXISTS (SELECT FROM pg_database d,aclexplode(coalesce(d.datacl,acldefault('d',d.datdba)))
         WHERE datname=current_database() AND grantee=0 AND privilege_type='TEMPORARY')
       OR EXISTS (SELECT FROM pg_namespace n,aclexplode(n.nspacl)
@@ -29,6 +29,13 @@ BEGIN
   IF (SELECT ok FROM query_api.isolated) IS NOT TRUE
   THEN RAISE EXCEPTION 'Check target permissions before removal'; END IF;
 
+  IF to_regclass('query_api.filtered_statistics') IS NOT NULL THEN
+    IF NOT EXISTS (SELECT FROM pg_class c JOIN pg_class m ON m.relowner=c.relowner
+      WHERE c.oid=to_regclass('public.query_week_counts') AND m.oid='public.schema_migrations'::regclass)
+    THEN RAISE EXCEPTION 'Check aggregate owner before removal'; END IF;
+    DROP VIEW query_api.filtered_statistics;
+    DROP VIEW public.query_week_counts;
+  END IF;
   DROP VIEW query_api.progress,query_api.nodes,query_api.edges,query_api.people,
     query_api.statistics,query_api.analysis,query_api.focus,query_api.logs,query_api.authors,
     query_api.log_details,query_api.published,query_api.active,query_api.isolated;
