@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { manualRunSchema, type ManualRun } from "../../lib/types";
 import { reportPeriod } from "../../lib/schedule-time";
 import { ModelOptions, SelectField, StatusChecks } from "./fields";
@@ -38,6 +44,7 @@ export type Job = {
   saved_batches?: number;
 };
 type Props = {
+  children: ReactNode;
   active: boolean;
   stale: boolean;
   userId: string;
@@ -111,6 +118,7 @@ function matchSnapshot(snapshots: AdminSnapshot[], reference?: string) {
   return matches.length === 1 ? matches[0].id : "";
 }
 export function Workbench({
+  children,
   userId,
   active,
   stale,
@@ -326,6 +334,7 @@ export function Workbench({
           {latest ? "最近同步 " + dateTime(latest.created_at) : "暂无同步记录"}
         </span>
       </div>
+      {children}
       {stale && (
         <p role="alert" className="notice error">
           任务状态更新失败，正在重连。当前显示上次读取的结果。

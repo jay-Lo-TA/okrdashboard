@@ -112,6 +112,10 @@ test("登录过期时重新聚焦看板与后台不保留旧内容", async ({
     await signIn(page.request, baseURL!);
     await page.goto(path);
     await expect(page.locator("#root, .admin").first()).toBeVisible();
+    if (path === "/admin")
+      await expect(
+        page.getByRole("region", { name: "AI 会话规则" }),
+      ).toContainText("当前生效");
     await context.clearCookies();
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(page).toHaveURL(/\/login/);

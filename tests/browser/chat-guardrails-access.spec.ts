@@ -166,12 +166,16 @@ test("加载与写入错误可恢复，过期预览不能覆盖其他标签页",
   context,
 }) => {
   await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("/admin");
+  await expect(page.getByRole("region", { name: "AI 会话规则" })).toContainText(
+    "当前生效",
+  );
   await page.route(
     path,
     (route) => route.fulfill({ status: 503, json: { error: "暂不可用" } }),
     { times: 1 },
   );
-  await open(page);
+  await button(page, "AI 会话管理").click();
   await expect(page.getByRole("main").getByRole("alert")).toContainText(
     "加载失败",
   );

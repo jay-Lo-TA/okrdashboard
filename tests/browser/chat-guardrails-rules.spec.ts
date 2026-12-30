@@ -83,6 +83,42 @@ async function create(page: Page, rule = example) {
 const region = (page: Page, name = example.name) =>
   page.getByRole("region", { name, exact: true });
 const preview = (page: Page) => button(page, "预览并发布");
+
+test("工作台拒绝旧版、离线和换号结果，仍可操作快捷任务", async ({
+  page,
+  context,
+}) => {
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.route(
+    path,
+    (route) => route.fulfill({ json: { published: { version: 1 } } }),
+    { times: 1 },
+  );
+  await page.goto("/admin");
+  const summary = region(page, "AI 会话规则");
+  await expect(summary).toContainText("未能核实");
+  await expect(summary).not.toContainText(/当前生效|已启用/);
+  await button(page, "用已有快照生成").press("Enter");
+  await expect(page.getByRole("form", { name: "确认任务" })).toBeVisible();
+  const focus = () =>
+    page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await focus();
+  await expect(summary).toContainText("当前生效");
+  await context.setOffline(true);
+  await expect(summary).toContainText("未能核实");
+  await context.setOffline(false);
+  await expect(summary).toContainText("当前生效");
+  await page.route(
+    "/api/admin/session",
+    (route) => route.fulfill({ json: { id: "other", role: "admin" } }),
+    { times: 1 },
+  );
+  await focus();
+  await expect(summary).toContainText("未能核实");
+  await expect(summary).not.toContainText(/当前生效|已启用/);
+  await expect(page.getByRole("form", { name: "确认任务" })).toBeVisible();
+});
+
 async function checkExamples(page: Page, name = example.name) {
   for (const side of ["正例", "反例"]) {
     await region(page, name)
@@ -147,7 +183,9 @@ test.describe("草稿试测与全员发布", () => {
   let restore: () => Promise<void>;
   let db: Client;
   let previous: { chat_policy: unknown; chat_draft: unknown };
-  test.beforeEach(async ({ baseURL }) => {
+  test.beforeEach(async ({ baseURL, page }) => {
+    // Keep routing active as one-shot mocks hand off to policy and session checks.
+    await page.route("/api/admin/session", (route) => route.continue());
     fail = invalidControl = false;
     db = new Client({
       host: "127.0.0.1",
@@ -173,6 +211,73 @@ test.describe("草稿试测与全员发布", () => {
     } finally {
       await db.end();
     }
+  });
+
+  test("工作台与规则页只展示已核实的发布版本，草稿、停用与重新启用分开显示", async ({
+    page,
+    context,
+  }) => {
+    await page.goto("/admin");
+    const summary = region(page, "AI 会话规则");
+    const version = (await read(page)).published.version;
+    await expect(summary).toContainText("当前生效 v" + version);
+    await expect(summary).toContainText("已启用 0 条");
+    await button(page, "查看规则").press("Enter");
+    const current = region(page, "当前生效");
+    await expect(current).toContainText("暂无已发布规则");
+    await expect(
+      page.getByRole("heading", { name: "话题与意图限制" }),
+    ).toBeFocused();
+    await create(page);
+    await checkExamples(page);
+    await preview(page).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByText(/已取消确认/)).toBeVisible();
+    await expect(preview(page)).toBeFocused();
+    await expect(current).not.toContainText(example.name);
+    await publish(page);
+    await expect(current).toContainText(example.name);
+    await expect(current).toContainText("优先级 2");
+    await expect(current).toContainText(example.intent);
+    await expect(current).toContainText(example.reply);
+    await button(page, "编辑规则").click();
+    await field(page, "规则名称").fill("新名称");
+    await field(page, "优先级").fill("9");
+    await field(page, "启用规则").uncheck();
+    await save(page);
+    await expect(current).toContainText(example.name);
+    await expect(current).not.toContainText(/新名称|优先级 9/);
+    const other = await context.newPage();
+    await other.goto("/admin");
+    const otherSummary = region(other, "AI 会话规则");
+    await expect(otherSummary).toContainText(example.name);
+    await expect(otherSummary).not.toContainText("新名称");
+    await checkExamples(page, "新名称");
+    await publish(page);
+    await expect(current).toContainText("已停用");
+    await expect(current).toContainText("新名称");
+    await expect(current).toContainText("优先级 9");
+    await expect(otherSummary).toContainText("已启用 0 条");
+    await expect(otherSummary).not.toContainText(/新名称|模拟评分/);
+    await button(other, "查看规则").click();
+    await button(other, "编辑规则").click();
+    await field(other, "规则名称").fill("未保存的修改");
+    await button(page, "编辑规则").click();
+    await field(page, "启用规则").check();
+    await save(page);
+    await checkExamples(page, "新名称");
+    await expect(current).toContainText("已停用");
+    await publish(page);
+    await expect(field(other, "规则名称")).toHaveValue("未保存的修改");
+    await button(other, "取消编辑").click();
+    await expect(button(other, "编辑规则")).toBeFocused();
+    await expect(region(other, "当前生效")).toContainText("已启用");
+    await button(page, "任务工作台").click();
+    await expect(summary).toContainText("当前生效 v" + (version + 3));
+    await expect(summary).toContainText("已启用 1 条");
+    await expect(summary).toContainText("新名称");
+    await other.close();
   });
 
   test("草稿与正式会话隔离，发布、改文案与停用从成员下一轮生效", async ({

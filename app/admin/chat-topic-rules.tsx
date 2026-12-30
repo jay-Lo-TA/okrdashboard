@@ -168,10 +168,27 @@ export function TopicRules({
   const selected = draft.rules.find((r) => r.id === trial?.ruleId);
   return (
     <>
+      <section className="published-rules" aria-label="当前生效">
+        <h3>当前生效 v{published.version}</h3>
+        {published.rules.length === 0 && <p>暂无已发布规则。</p>}
+        {published.rules.map((rule) => (
+          <div className="published-rule" key={rule.id}>
+            <div>
+              <strong>
+                #{rule.order} · {rule.name}
+              </strong>
+              <span className={rule.enabled ? "badge succeeded" : "badge"}>
+                {rule.enabled ? "已启用" : "已停用"}
+              </span>
+              <span>优先级 {rule.priority}</span>
+            </div>
+            <p className="rule-text">限制意图 · {rule.intent}</p>
+            <p className="rule-text">固定回复 · {rule.reply}</p>
+          </div>
+        ))}
+      </section>
       <div className="section-heading">
-        <strong>
-          当前生效 v{published.version} · 草稿修订 {draft.revision}
-        </strong>
+        <h3>草稿 · 修订 {draft.revision}</h3>
         <button
           disabled={busy}
           onClick={(e) => edit(draft.rules.length, e.currentTarget)}
@@ -188,7 +205,6 @@ export function TopicRules({
       {!draft.rules.length && <p>尚未添加规则。</p>}
       {draft.rules.map((rule, index) => {
         const change = changes.find((c) => c.rule.id === rule.id);
-        const live = published.rules.find((r) => r.id === rule.id);
         const examples = change?.examples ?? rule;
         return (
           <section className="topic-rule" key={rule.id} aria-label={rule.name}>
@@ -205,8 +221,7 @@ export function TopicRules({
               </button>
             </div>
             <p>
-              当前{live ? (live.enabled ? "启用" : "停用") : "未发布"} · 草稿
-              {rule.enabled ? "启用" : "停用"} · 优先级 {rule.priority}
+              草稿{rule.enabled ? "启用" : "停用"} · 优先级 {rule.priority}
               {change && (
                 <span className="badge pending">{change.action}待发布</span>
               )}
