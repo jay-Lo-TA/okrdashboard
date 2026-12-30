@@ -52,6 +52,15 @@ test("D04 · 010 副本只检查、提交后中断、按游标续跑与重头执
   ];
   const before = await dump(db, legacy);
   // Keep every 010 value and assert the exact migration defaults on both copies.
+  const categories = {
+    nodes: true,
+    relations: true,
+    people: true,
+    statistics: true,
+    logs: true,
+    analysis: true,
+    progress: true,
+  };
   for (const [table, defaults] of Object.entries({
     reports: { week_version_id: null },
     publications: {
@@ -62,7 +71,13 @@ test("D04 · 010 副本只检查、提交后中断、按游标续跑与重头执
       preview_hash: null,
     },
     report_focus_edits: { original_report_id: null, revision_number: null },
-    app_state: { report_epoch: 0 },
+    app_state: {
+      report_epoch: 0,
+      chat_policy: { version: 1, categories, rules: [] },
+      chat_draft: { revision: 1, categories, rules: [] },
+      chat_policy_trials: null,
+      chat_policy_preview: null,
+    },
     chat_messages: { week_context: null },
   })) {
     for (const row of before[legacy.indexOf(table)])

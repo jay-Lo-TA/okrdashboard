@@ -326,6 +326,37 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           false,
         );
       });
+      await t.test(
+        "策略列仅应用可读写，检索登录和视图所有者均无权访问",
+        async () => {
+          for (const column of [
+            "chat_policy",
+            "chat_draft",
+            "chat_policy_trials",
+            "chat_policy_preview",
+          ]) {
+            await app.query(
+              `UPDATE app_state SET ${column}=${column} WHERE id=1 RETURNING ${column}`,
+            );
+            const { rows } = await admin.query(
+              `SELECT rolname,has_column_privilege(oid,'public.app_state',$1,
+               'SELECT,INSERT,UPDATE,REFERENCES') AS allowed FROM pg_roles
+             WHERE rolname IN ('okr_query','okr_query_owner') ORDER BY rolname`,
+              [column],
+            );
+            assert.deepEqual(rows, [
+              { rolname: "okr_query", allowed: false },
+              { rolname: "okr_query_owner", allowed: false },
+            ]);
+            await assert.rejects(
+              reader.query(`SELECT ${column} FROM public.app_state`),
+              {
+                code: "42501",
+              },
+            );
+          }
+        },
+      );
       await t.test("确认敏感对象有数据，真实连接逐项拒读", async () => {
         for (const table of sensitive) {
           assert.equal(
