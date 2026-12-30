@@ -5,6 +5,7 @@ import { mixed, notice } from "./chat-access";
 import type { ChatCategories, readPublishedChatPolicy } from "./chat-policy";
 import { expiredReportSource, type ChatSource } from "./conversations";
 import { query, transaction } from "./db";
+import { memorySchema } from "./memory-schema";
 import { digest } from "./security";
 import { querySourceReports, type WeekReference } from "./week-query";
 
@@ -280,14 +281,18 @@ export async function quotationScope(
     }
     for (let i = 0; i < Math.max(1, chars.length - 3); i++)
       keys.add(digest(accountId + chars.slice(i, i + 4).join("")));
-    const matches = await query<{
-      id: string;
-      stamp: string;
-      scope: ReuseScope | null;
-    }>("SELECT id,stamp,scope FROM public.chat_memory_matches($1,$2)", [
-      accountId,
-      [...keys],
-    ]);
+    const matches = await transaction(async (c) => {
+      const schema = await memorySchema(c);
+      const { rows } = await c.query<{
+        id: string;
+        stamp: string;
+        scope: ReuseScope | null;
+      }>(
+        `SELECT id,stamp,scope FROM ${schema}.chat_memory_matches($1::uuid,$2::text[])`,
+        [accountId, [...keys]],
+      );
+      return rows;
+    });
     for (const row of matches) {
       inherit(scope, row.scope);
       if (scope.preferences[row.id] && scope.preferences[row.id] !== row.stamp)

@@ -1,4 +1,5 @@
 import { readFile, readdir } from "node:fs/promises";
+import { memorySchema } from "./memory-schema";
 
 type MigrationConnection = {
   query(sql: string, values?: string[]): Promise<{ rows: unknown[] }>;
@@ -21,7 +22,13 @@ export async function applyMigrations(
       [name],
     );
     if (applied.rows.length) continue;
-    await db.exec(await readFile(`migrations/${name}`, "utf8"));
+    let sql = await readFile(`migrations/${name}`, "utf8");
+    if (name === "034_chat_memory_matches.sql") {
+      // Bind both the function and its table before PostgreSQL validates the body.
+      const schema = await memorySchema(db);
+      sql = sql.replaceAll("public.", () => schema + ".");
+    }
+    await db.exec(sql);
     await db.query("INSERT INTO schema_migrations VALUES($1)", [name]);
     onApplied?.(name);
   }
