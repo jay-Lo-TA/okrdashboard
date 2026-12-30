@@ -12,6 +12,7 @@ import { generate } from "../lib/reports";
 import { digest, encrypt } from "../lib/security";
 import { defaultSystemInstruction } from "../lib/system-instruction";
 import type { Report } from "../lib/types";
+import { querySourceReports } from "../lib/week-query";
 import {
   expectedCoverage,
   fridayPeriods,
@@ -28,6 +29,9 @@ import {
 import { seedV21 } from "./v21";
 
 test("D08A · 严格校订、逐版复核发布、旧版鉴权", async (t) => {
+  // Publish and read on the same clock, crossing midnight in Shanghai.
+  const midnight = Date.parse("2026-12-30T00:00:00+08:00");
+  t.mock.timers.enable({ apis: ["Date"], now: midnight - 1 });
   process.env.APP_ENCRYPTION_KEY = randomBytes(32).toString("hex");
   const db = await PGlite.create();
   const legacy = await seedV21(db);
@@ -724,7 +728,15 @@ test("D08A · 严格校订、逐版复核发布、旧版鉴权", async (t) => {
       const correction = await weeklyDraft(1, first);
       assert.equal((await current()).id, other.id);
       assert.deepEqual(await queryPublished({ kind: "stats", period }), prior);
+      t.mock.timers.setTime(midnight);
       await ok(publish(correction.id), await confirm(correction.id));
+      const previous = await querySourceReports(
+        db,
+        [revised, correction.id, legacy.draftId],
+        new Date(midnight - 1),
+      );
+      assert.deepEqual([...previous.keys()], [revised]);
+      assert.equal((await current()).id, correction.id);
       const updated = await queryPublished({ kind: "stats", period });
       assert.equal(updated.status, "ok");
       assert.equal(updated.kind, "stats");
@@ -854,10 +866,7 @@ test("D08A · 严格校订、逐版复核发布、旧版鉴权", async (t) => {
         weekday: 1,
         time: "09:00",
       };
-      t.mock.timers.enable({
-        apis: ["Date"],
-        now: Date.parse("2026-12-30T10:00:00+08:00"),
-      });
+      t.mock.timers.setTime(Date.parse("2026-12-30T10:00:00+08:00"));
       const missed = await weeklyDraft(1, undefined, {
         start: fridayPeriods.second.end,
         end: fridayPeriods.newYear.start,

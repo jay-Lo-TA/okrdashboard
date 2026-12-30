@@ -407,6 +407,9 @@ test("核实期间切换到成员，迟到的管理员读取结果不再展示",
   const panel = page.locator(".chat-access");
   await expect(panel.getByRole("alert")).toContainText("未能确认发布结果");
   try {
+    // Keep routing active when the one-shot policy read hands off to the session check.
+    const session = "/api/admin/session";
+    await page.route(session, (route) => route.continue(), { times: 1 });
     await page.route(
       path,
       async (route) => {
@@ -417,8 +420,12 @@ test("核实期间切换到成员，迟到的管理员读取结果不再展示",
       },
       { times: 1 },
     );
-    await button(page, "重新加载").click();
-    await expect(panel.getByRole("alert")).toContainText("管理员权限");
+    const [response] = await Promise.all([
+      page.waitForResponse(session, { timeout: 5000 }),
+      button(page, "重新加载").click(),
+      expect(panel.getByRole("alert")).toContainText("管理员权限"),
+    ]);
+    expect(response.status()).toBe(403);
     await expect(panel.getByRole("checkbox")).toHaveCount(0);
     await expect(panel).not.toContainText(/当前生效|类待发布/);
   } finally {
