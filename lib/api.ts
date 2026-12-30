@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { blockedMemory } from "./chat-input";
 import { query, configuration, latest, transaction } from "./db";
 import {
   previewChatPolicy,
@@ -121,6 +122,7 @@ const memoryInput = z.strictObject({
 });
 async function memoryContent(req: Request, accountId: string) {
   const { content } = memoryInput.parse(await req.json().catch(() => null));
+  if (blockedMemory(content)) throw new HttpError(403, "该内容不能保存为记忆");
   // Older clients submit plain text, including excerpts from the chat.
   const [copy] = await query(
     `SELECT 1 FROM (VALUES ($2::text)) m(content) WHERE ${riskMemoryCopy}`,

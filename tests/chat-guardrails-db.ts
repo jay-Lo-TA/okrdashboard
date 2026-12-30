@@ -20,6 +20,7 @@ const sensitive = [
   "configurations",
   "conversations",
   "chat_messages",
+  "chat_input_checks",
   "memories",
   "snapshots",
   "reports",
@@ -97,6 +98,12 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
       SELECT gen_random_uuid(),account_id,'ACCOUNT_ONLY' FROM conversations;
       INSERT INTO chat_messages(id,account_id,conversation_id,request_id,role,content,status)
       SELECT gen_random_uuid(),account_id,id,gen_random_uuid(),'user','ACCOUNT_ONLY','completed' FROM conversations;
+      WITH answers AS (
+        INSERT INTO chat_messages(id,account_id,conversation_id,request_id,role,content,status)
+        SELECT gen_random_uuid(),account_id,conversation_id,request_id,'assistant','','pending' FROM chat_messages
+        RETURNING id
+      )
+      INSERT INTO chat_input_checks(answer_id,fingerprint) SELECT id,'ACCOUNT_ONLY' FROM answers;
       INSERT INTO reports(id,snapshot_id,data)
       SELECT gen_random_uuid(),snapshot_id,data FROM reports WHERE job_id IS NOT NULL`);
     // Two successful previews compete with the selected one. The newest is

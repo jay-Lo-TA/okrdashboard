@@ -540,7 +540,12 @@ export function ChatHome({
           turnId = event.conversationId;
           selectConversation(turnId);
           refreshList();
-          user = { ...user, id: event.questionId, noMemory: event.noMemory };
+          user = {
+            ...user,
+            id: event.questionId,
+            content: event.question ?? user.content,
+            noMemory: event.reviewing || event.noMemory,
+          };
           answer = {
             ...answer,
             id: event.answerId,
@@ -796,7 +801,9 @@ export function ChatHome({
                 aria-label={message.role === "user" ? "我" : "助手"}
               >
                 {message.role === "user" ? (
-                  <div className="user">{message.content}</div>
+                  <div className="user">
+                    {message.content || "问题尚未通过检查"}
+                  </div>
                 ) : (
                   <Answer message={message} rememberReading={rememberReading} />
                 )}
@@ -819,9 +826,11 @@ export function ChatHome({
                     {message.status === "stopped"
                       ? "已停止生成"
                       : message.error || "回答未完成"}
-                    {message === last && !message.expiredSource && (
-                      <button onClick={() => send(message)}>重试</button>
-                    )}
+                    {message === last &&
+                      messages.at(-2)?.content &&
+                      !message.expiredSource && (
+                        <button onClick={() => send(message)}>重试</button>
+                      )}
                   </div>
                 )}
               </article>

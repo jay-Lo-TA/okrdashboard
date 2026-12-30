@@ -37,6 +37,7 @@ test("受限更新只在明确要求排序时出站，途中停止、撤权和�
       path.split("/"),
     );
   const requests: Request[] = [];
+  const ready = Promise.withResolvers<void>();
   let release!: () => void;
   let mode = "unapproved";
   t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
@@ -44,6 +45,7 @@ test("受限更新只在明确要求排序时出站，途中停止、撤权和�
     if (mode === "block")
       await new Promise<void>((r) => {
         release = r;
+        ready.resolve();
       });
     if (mode === "retry") {
       mode = "success";
@@ -90,16 +92,33 @@ test("受限更新只在明确要求排序时出站，途中停止、撤权和�
     conversationId,
     content: "PRIVATE_RETRY 优先核实哪些",
   };
-  const response = await call("chat", pending);
+  const deadline = new Promise<never>((_, reject) => {
+    const timer = setTimeout(
+      () => reject(Error("等待模拟请求或停止超时")),
+      60_000,
+    );
+    t.after(() => clearTimeout(timer));
+  });
+  const response = await Promise.race([call("chat", pending), deadline]);
   const reader = response.body!.getReader();
-  const read = async () =>
-    JSON.parse(new TextDecoder().decode((await reader.read()).value));
-  const { answerId, attempt } = await read();
-  await t.waitFor(() => assert.ok(release));
+  const read = async () => {
+    const { done, value } = await reader.read();
+    assert.ok(!done, "未收到结束事件，回答流已关闭");
+    return JSON.parse(new TextDecoder().decode(value));
+  };
+  const { answerId, attempt } = await Promise.race([read(), deadline]);
+  // The start frame precedes planning and data reads. Stop only in flight.
+  const finished = (async () => {
+    let event = await read();
+    while (event.type !== "done") event = await read();
+    return event;
+  })();
+  await Promise.race([ready.promise, finished, deadline]);
+  assert.ok(release, "模拟请求发出前回答已结束");
   const ref = { conversationId, answerId, attempt };
-  assert.equal((await call("chat/stop", ref)).status, 200);
-  let terminal = await read();
-  while (terminal.type !== "done") terminal = await read();
+  const stop = await Promise.race([call("chat/stop", ref), deadline]);
+  assert.equal(stop.status, 200);
+  const terminal = await Promise.race([finished, deadline]);
   assert.equal(terminal.status, "stopped");
   assert.ok(requests.at(-1)?.signal.aborted);
   await db.query("UPDATE admins SET role='member' WHERE id=$1", [accountId]);
