@@ -599,6 +599,33 @@ pre {
   letter-spacing: -0.8px;
   font-weight: 650;
 }
+.rule-summary {
+  margin-bottom: 18px;
+  padding: 14px 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: white;
+}
+.rule-summary .workbench-list-heading {
+  padding: 0;
+}
+.rule-summary h3,
+.published-rules h3,
+.published-rules p {
+  margin: 0;
+}
+.rule-summary [role="status"] strong {
+  color: var(--accent);
+}
+.rule-summary [role="status"],
+.published-rule > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  margin-top: 6px;
+  font-size: 13px;
+}
 .workbench-heading span,
 .published-summary,
 .composer-foot span,
@@ -1198,6 +1225,11 @@ pre {
 .chat-access {
   overflow-wrap: anywhere;
 }
+.chat-access h2:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  width: fit-content;
+}
 .chat-access .panel {
   padding-block: 8px 18px;
 }
@@ -1298,6 +1330,26 @@ pre {
 }
 .policy-tabs button {
   padding-inline: 11px;
+}
+.published-rules {
+  padding: 14px 16px;
+  margin: 10px 0 18px;
+  background: var(--wash);
+  border-radius: 10px;
+}
+.published-rules h3 {
+  color: var(--accent);
+}
+.published-rule {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 4px;
+}
+.published-rule strong {
+  font-size: 15px;
+}
+.published-rules p {
+  margin-top: 4px;
 }
 .topic-rule,
 .rule-form {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { policyRetryKey } from "../../public/session.js";
+import { Icon } from "./icons";
 import {
   ruleChanges,
   RuleEditor,
@@ -19,6 +20,7 @@ type Policy = Awaited<ReturnType<typeof readChatPolicy>> & {
 type Preview = Awaited<ReturnType<typeof previewChatPolicy>>;
 type Category = keyof ChatCategories;
 const path = "admin/chat-policy";
+const publication = "okr:policy:publication";
 const cancelled = "已取消确认，未提交发布。";
 const options = {
   nodes: ["OKR 目标与 KR", "目标和关键结果的名称、内容、状态与看板进度"],
@@ -72,16 +74,24 @@ function clearDeniedRetry(accountId: string, error: unknown) {
 async function loadPolicy(api: Api, accountId: string): Promise<Policy> {
   const signal = AbortSignal.timeout(20000);
   const current = await api<Policy>(path, "GET", undefined, signal);
-  const account = await api<{ id: string }>(
+  const account = await api<{ id: string; role: string }>(
     "admin/session",
     "GET",
     undefined,
     signal,
   );
-  if (account.id !== accountId)
+  if (account.id !== accountId || account.role !== "admin")
     throw Object.assign(new Error("登录账号已更换，请刷新管理后台。"), {
       status: 403,
     });
+  if (
+    !navigator.onLine ||
+    !Number.isSafeInteger(current.published?.version) ||
+    current.published.version < 1 ||
+    !Array.isArray(current.published.rules) ||
+    !Array.isArray(current.draft?.rules)
+  )
+    throw new Error("会话规则尚未核实");
   // A failed write may leave the previous trial intact. Suppress only
   // that exact completion in this tab, never a newer server result.
   if (
@@ -92,14 +102,111 @@ async function loadPolicy(api: Api, accountId: string): Promise<Policy> {
   return current;
 }
 
-export function ChatAccessSettings({
+// Ignore late reads after another refresh, a tab change or a foreground action.
+function watchPolicy(
+  api: Api,
+  accountId: string,
+  receive: (policy: Policy) => void,
+  fail: () => void,
+  initial = false,
+) {
+  let generation = 0;
+  const controller = new AbortController();
+  const { signal } = controller;
+  function refresh() {
+    const request = ++generation;
+    if (!navigator.onLine) return fail();
+    if (document.hidden) return;
+    loadPolicy(api, accountId).then(
+      (result) => {
+        if (request === generation) receive(result);
+      },
+      (error) => {
+        if (request !== generation) return;
+        clearDeniedRetry(accountId, error);
+        fail();
+      },
+    );
+  }
+  if (initial) refresh();
+  const timer = setInterval(refresh, 30000);
+  for (const event of ["focus", "online", "offline"])
+    window.addEventListener(event, refresh, { signal });
+  document.addEventListener("visibilitychange", refresh, { signal });
+  window.addEventListener(
+    "storage",
+    (event) => {
+      if (event.key === publication) refresh();
+    },
+    { signal },
+  );
+  return () => {
+    generation++;
+    clearInterval(timer);
+    controller.abort();
+  };
+}
+
+export function RuleSummary({
   api,
   accountId,
+  view,
 }: {
   api: Api;
   accountId: string;
+  view: () => void;
 }) {
-  const [topics, setTopics] = useState(false);
+  const [live, setLive] = useState<Policy["published"] | null>();
+  useEffect(
+    () =>
+      watchPolicy(
+        api,
+        accountId,
+        (policy) => setLive(policy.published),
+        () => setLive(null),
+        true,
+      ),
+    [api, accountId],
+  );
+  const enabled = live?.rules.filter((rule) => rule.enabled) ?? [];
+  return (
+    <section className="rule-summary" aria-label="AI 会话规则">
+      <div className="workbench-list-heading">
+        <h3>AI 会话规则</h3>
+        <button onClick={view}>
+          查看规则 <Icon name="arrow" size={16} />
+        </button>
+      </div>
+      <div role="status">
+        {live ? (
+          <>
+            <span className="badge succeeded">当前生效 v{live.version}</span>
+            <span>已启用 {enabled.length} 条</span>
+            {enabled.map((rule) => (
+              <strong key={rule.id}>{rule.name}</strong>
+            ))}
+          </>
+        ) : live === null ? (
+          "未能核实当前规则，请进入规则页重试。"
+        ) : (
+          "正在核实会话规则…"
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function ChatAccessSettings({
+  api,
+  accountId,
+  initialTopics,
+}: {
+  api: Api;
+  accountId: string;
+  initialTopics: boolean;
+}) {
+  const [topics, setTopics] = useState(initialTopics);
+  const title = useRef<HTMLHeadingElement>(null);
   const [editing, setEditing] = useState<number>();
   const [trial, setTrial] = useState<Trial>();
   const editButton = useRef<HTMLButtonElement>(null);
@@ -113,6 +220,31 @@ export function ChatAccessSettings({
   const dialog = useRef<HTMLDialogElement>(null);
   const previewButton = useRef<HTMLButtonElement>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (initialTopics) title.current?.focus();
+  }, [initialTopics]);
+
+  useEffect(() => {
+    if (!topics || !policy || busy || preview || editing !== undefined) return;
+    return watchPolicy(
+      api,
+      accountId,
+      (current) => {
+        if (current.published.version === policy.published.version) return;
+        setPolicy(current);
+        setValues(current.draft.categories);
+        setTrial(undefined);
+        setMessage("");
+        setError("");
+      },
+      () => {
+        setPolicy(undefined);
+        setTrial(undefined);
+        setError("会话规则尚未核实，请重新加载。");
+      },
+    );
+  }, [topics, api, accountId, policy, busy, preview, editing]);
 
   useEffect(() => {
     let active = true;
@@ -147,7 +279,11 @@ export function ChatAccessSettings({
     else if (error || message) feedback.current?.focus();
   }, [preview, error, message]);
 
-  const heading = <h2>{topics ? "话题与意图限制" : "数据访问权限"}</h2>;
+  const heading = (
+    <h2 key="title" ref={title} tabIndex={-1}>
+      {topics ? "话题与意图限制" : "数据访问权限"}
+    </h2>
+  );
   const failure = error && (
     <div className="notice error">
       <p role="alert" tabIndex={-1} ref={feedback}>
@@ -291,6 +427,11 @@ export function ChatAccessSettings({
         const next =
           action === "预览" ? await post<Preview>("preview", base) : undefined;
         const current = await read();
+        if (action === "取消" && editing !== undefined) {
+          setEditing(undefined);
+          requestAnimationFrame(() => editButton.current?.focus());
+          return;
+        }
         if (action === "切换") {
           setTopics(!topics);
           return;
@@ -388,6 +529,14 @@ export function ChatAccessSettings({
         setError(action + "失败，" + e.message);
       }
     } finally {
+      if (action === "发布") {
+        // Other tabs must recheck the server even if the receipt was lost.
+        try {
+          localStorage.setItem(publication, String(Date.now()));
+        } catch {
+          // Focus and periodic checks still work without browser storage.
+        }
+      }
       setBusy("");
     }
   };
@@ -509,10 +658,7 @@ export function ChatAccessSettings({
               rule={draft.rules[editing]}
               busy={!!busy}
               save={(rule) => void run("保存草稿", rule)}
-              cancel={() => {
-                setEditing(undefined);
-                requestAnimationFrame(() => editButton.current?.focus());
-              }}
+              cancel={() => void run("取消")}
             />
           ) : (
             <>

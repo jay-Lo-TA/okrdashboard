@@ -16,7 +16,7 @@ import { ReportHistory, WeekPublications } from "./report-history";
 import { WeekManagement, type RuleState } from "./week-management";
 import { Workbench, type Job } from "./workbench";
 import { Icon } from "./icons";
-import { ChatAccessSettings } from "./chat-access-settings";
+import { ChatAccessSettings, RuleSummary } from "./chat-access-settings";
 import {
   SystemInstructionEditor,
   type InstructionVersion,
@@ -109,6 +109,7 @@ export default function Admin() {
   const [user, setUser] = useState<Row | null>(null),
     [checking, setChecking] = useState(true),
     [tab, setTab] = useState("任务工作台"),
+    [openTopics, setOpenTopics] = useState(false),
     [message, setMessage] = useState(""),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
@@ -296,7 +297,9 @@ export default function Admin() {
   }
   function openTab(next: string, retryJobId?: string) {
     setRetryTarget(retryJobId);
-    setTab(next);
+    const topics = next === "话题与意图限制";
+    setOpenTopics(topics);
+    setTab(topics ? "AI 会话管理" : next);
     setError("");
     setMessage("");
     if (next === "成员管理")
@@ -537,7 +540,15 @@ export default function Admin() {
               enqueue={enqueue}
               retry={retry}
               navigate={openTab}
-            />
+            >
+              {tab === "任务工作台" && (
+                <RuleSummary
+                  api={api}
+                  accountId={user.id}
+                  view={() => openTab("话题与意图限制")}
+                />
+              )}
+            </Workbench>
           </div>
           {tab === "数据源" && (
             <>
@@ -878,7 +889,11 @@ export default function Admin() {
             </>
           )}
           {tab === "AI 会话管理" && (
-            <ChatAccessSettings api={api} accountId={user.id} />
+            <ChatAccessSettings
+              api={api}
+              accountId={user.id}
+              initialTopics={openTopics}
+            />
           )}
           {tab === "成员管理" && (
             <>
