@@ -1,4 +1,9 @@
-import { drafting } from "./chat-intent";
+import {
+  drafting,
+  managementRequest,
+  okrTerm,
+  submissionIntent,
+} from "./chat-intent";
 import { z } from "zod";
 
 const id = z.string().min(1);
@@ -52,8 +57,17 @@ export function agentRoute(
   prior?: AgentRoute & { identity: AgentIdentity },
 ): AgentRoute {
   const q = question.normalize("NFKC").replace(/\s/g, "");
-  const depth = requestedDepth(q);
-  if (!restrictedProgress.test(q) && drafting(q))
+  if (managementRequest(question)) return { mode: "legacy", depth: "quick" };
+  const list = submissionIntent(question);
+  const depth = requestedDepth(list?.review ?? q);
+  if (list && !list.request.unclear)
+    return { mode: "legacy", depth: depth ?? "quick" };
+  if (
+    drafting(q) &&
+    (!restrictedProgress.test(q) ||
+      (!okrTerm.test(question) &&
+        !/预警|待审|审核中|周报|进度|日志|报告|数据|风险/.test(q)))
+  )
     return { mode: "legacy", depth: depth ?? "quick" };
   const across =
     /(?<![第十\d])[两二2](?:个?(?:统计)?(?:[期周]|星期)|份(?:已发布的?)?周报|版)/.test(
@@ -82,12 +96,19 @@ export function agentRoute(
     const scope = pinnedScope.safeParse(prior.scope);
     return { mode: prior.mode, depth: depth ?? prior.depth, scope: scope.data };
   }
+  // Publication and change vocabulary alone also occurs in everyday requests.
+  const work =
+    okrTerm.test(question) ||
+    /目标|进度|进展|填报|日志|周报|预警|报告|项目|(?:查看|查询|预览|分析|审核)(?:未发布的?)?草稿|原文|证据|数据|工作|本期|上期/i.test(
+      q,
+    );
   if (
-    restrictedProgress.test(q) ||
+    (restrictedProgress.test(q) && (work || risk || across)) ||
     (risk &&
       (across ||
         currentProgress.test(q) ||
-        /变化|上升|升高|恶化|加重|新增|缓解|持续|好转|拟.*文案/.test(q)))
+        (work &&
+          /变化|上升|升高|恶化|加重|新增|缓解|持续|好转|拟.*文案/.test(q))))
   )
     return { mode: "risk", depth: depth ?? "deep" };
   return { mode: "legacy", depth: depth ?? "quick" };

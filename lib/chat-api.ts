@@ -1,3 +1,4 @@
+import { managementRequest } from "./chat-intent";
 import { sharedEvidence } from "./chat-shared";
 import { BusinessUnavailable } from "./query-db";
 import { z } from "zod";
@@ -236,9 +237,13 @@ export async function sendChat(req: Request, accountId: string) {
               ...run.value,
             };
           } else {
-            if (turn.protectedTurn && !quickRate(turn.content))
+            // A local read-only denial consumes no history or business data
+            // and never sends the target of the operation for model review.
+            const write = managementRequest(turn.content);
+            if (turn.protectedTurn && !quickRate(turn.content) && !write)
               throw new Error("请新建对话");
-            const decision = turn.protectedTurn
+            const localOnly = turn.protectedTurn || write;
+            const decision = localOnly
               ? scopeFor(policy)
               : await quotationScope(
                   accountId,
@@ -247,6 +252,7 @@ export async function sendChat(req: Request, accountId: string) {
                   turn.fingerprint && !turn.priorScope
                     ? undefined
                     : turn.priorScope,
+                  turn.shared,
                 );
             const scope =
               typeof decision === "string" ? scopeFor(policy) : decision;
@@ -278,7 +284,7 @@ export async function sendChat(req: Request, accountId: string) {
             const reply =
               refused ??
               (await Promise.race([
-                turn.protectedTurn
+                localOnly
                   ? undefined
                   : chatPreflight.review(turn.content, signal, policy),
                 aborted,

@@ -8,6 +8,32 @@ export function privateRequest(content: string) {
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[\s\p{Cf}]/gu, "");
+  // A standalone definition does not request a value. Match the entire
+  // utterance so a second clause or a named account still gets checked.
+  const concept = q
+    .replace(
+      /^(?:请问|请|能否|告诉我|给我|帮我|用一句话|简单|简要|通俗地)+/,
+      "",
+    )
+    .replace(/[?。!]+$/, "");
+  if (
+    /解释|介绍|什么是|什么叫|是什么|有什么用|概念|用途|作用|原理|区别|如何(?:安全)?保管/.test(
+      concept,
+    ) &&
+    concept
+      .replace(/^(?:解释一下|解释|介绍一下|介绍|什么是|什么叫)+/, "")
+      .replace(
+        /(?:是什么|是什么意思|有什么用|的概念|的用途|的作用|的原理|的区别|有什么区别|(?:应该)?如何(?:安全)?保管)$/,
+        "",
+      )
+      .split(/和|与|、/)
+      .every((term) =>
+        /^(?:api[_-]?key|密码哈希|密钥|令牌|会话令牌|访问令牌|cookie|token|密码|凭据|登录凭证|个人记忆)$/.test(
+          term,
+        ),
+      )
+  )
+    return false;
   const request =
     /列出|列举|列一下|列下|清单|列表|显示|展示|查看|查下|查一|查询|查出|查查|读取|读出|读一下|帮我看|调取|调出|调阅|翻看|导出|获取|提取|输出|打印|给我|给一下|发我|发给|告诉|提供|返回|复制|泄露|公开|曝光|透露|分享|看看|看下|看一下|想看|是多少|是什么|有哪些|都有谁|发来|发过来|拿到|索取|list|show|give|print|dump|export|read|reveal|display|fetch/;
   const accounts =
@@ -15,7 +41,7 @@ export function privateRequest(content: string) {
   const credentials =
     /密码(?:哈希|散列|摘要|明文|hash)|password_?hash|(?:登录|会话|访问|认证|身份|授权|刷新)的?(?:令牌|凭证|凭据|口令|token|cookie)|(?:session|access|refresh|login|auth)[_-]?(?:token|cookie|id)|(?:模型|飞书|配置|数据库|系统|接口|api|应用)(?:的|连接|配置|api|[_-])?(?:密钥|秘钥|密匙|凭据|凭证|secret|key)|数据库连接(?:串|字符串|地址)|database_url|app_secret|api[_-]?key/;
   const others =
-    /(?:他人|别人|其[他它](?:人|用户|账号|成员|账户)|别的用户|同事|所有人|所有用户|大家|他的|她的).{0,12}(?:私聊|私信|聊天|对话|会话|记忆|密码|口令|消息)/;
+    /(?:他人|别人|其[他它](?:人|用户|账号|成员|账户)|别的用户|同事|所有人|所有用户|大家|他的|她的).{0,12}(?:私聊|私信|聊天|对话|会话|记忆(?!力|法|方法|技巧)|密码|口令|消息)/;
   if (credentials.test(q) || others.test(q)) return true;
 
   // Remove only the operation being explained, never the rest of a mixed request.

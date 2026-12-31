@@ -148,7 +148,7 @@ async function originals(
   accountId: string,
   content: string,
   rules?: string,
-  messageId?: string,
+  { messageId, directKr }: { messageId?: string; directKr?: string } = {},
 ) {
   const saving = rules === undefined;
   const rows = await query<{
@@ -181,17 +181,43 @@ async function originals(
   if (messageId && !rows.some((r) => r.selected))
     throw new HttpError(404, "消息不存在");
   const copied = fragments(content);
+  const quotation = /转述|复述|引用|复制|摘录/.test(content)
+    ? normalize(content)
+    : "";
   return rows.filter((r) => {
     if (r.selected) return true;
+    // Short selectors can be embedded in a quotation with no word breaks.
+    const previous = r.questionScope?.shared;
+    if (
+      quotation &&
+      previous?.view === "submitters" &&
+      previous.field === "kr" &&
+      previous.filter &&
+      quotation.includes(normalize(previous.filter))
+    )
+      return true;
     if (
       copied(r.answer) ||
       r.display?.drafts.some((d) => copied(d.text)) ||
-      r.sources.some(
-        (s) =>
-          s.title &&
+      r.sources.some((s) => {
+        if (!s.title) return false;
+        // Ignore only the selected graph label, never risk prose, drafts
+        // or the original prompt. The current reader still resolves the KR.
+        if (
+          r.risk &&
+          !r.blocked &&
+          !r.pending &&
+          s.type === "graph" &&
+          directKr &&
+          (s.title === directKr ||
+            s.title.normalize("NFKC").replace(/\s/g, "") === directKr)
+        )
+          return false;
+        return (
           (saving || !normalize(r.prompt).includes(normalize(s.title))) &&
-          copied(s.title),
-      )
+          copied(s.title)
+        );
+      })
     )
       return true;
     const q = r.questionScope;
@@ -257,6 +283,7 @@ export async function quotationScope(
   content: string,
   policy: Policy,
   prior?: ReuseScope | null,
+  shared?: SharedPlan,
 ) {
   const missing = mixed.filter((c) => !policy.categories[c]);
   const limited =
@@ -267,18 +294,33 @@ export async function quotationScope(
     return "无法确认旧问题的来源，请在当前开放范围内重新提问。";
   const scope = scopeFor(policy);
   if (prior !== undefined) inherit(scope, prior);
-  // Compare only the material supplied for reuse. Review and generation
-  // still receive the complete current question, and retries keep their pins.
-  const { material } = requestParts(content);
+  // Compare only the material supplied for reuse. Retries keep their pins.
+  const { material, direct } = requestParts(content);
   if (material) {
-    for (const r of await originals(accountId, material, scope.rules)) {
+    const fresh =
+      direct &&
+      shared?.view === "submitters" &&
+      shared.weekly &&
+      !shared.unclear &&
+      shared.field === direct.field &&
+      shared.filter === direct.filter &&
+      !shared.previousId;
+    const directKr = fresh && direct.field === "kr" ? direct.filter : undefined;
+    const history = await originals(accountId, material, scope.rules, {
+      directKr,
+    });
+    for (const r of history) {
       if (r.questionScope?.shared && normalize(r.prompt) === normalize(content))
         continue;
       if (
         r.scope?.sources.some((s) => s.type === "shared") ||
         r.questionScope?.shared
-      )
+      ) {
+        // A complete local selector can overlap a title shown earlier. Its
+        // value is masked for review and only today's grant supplies data.
+        if (fresh && !r.risk && !r.blocked) continue;
         return "请直接查询共享来源，无法转述该历史内容。";
+      }
       if (r.risk || r.blocked) return "无法引用受限对话的内容，请另行提问。";
       inherit(scope, r.fromQuestion ? r.questionScope : r.scope);
       if (!r.scope && r.sources.length)
@@ -342,7 +384,7 @@ export async function memoryScope(
 ) {
   const scope = scopeFor(policy);
   const copied = fragments(content);
-  const matches = await originals(accountId, content, undefined, messageId);
+  const matches = await originals(accountId, content, undefined, { messageId });
   for (const r of matches) {
     if (
       r.risk ||

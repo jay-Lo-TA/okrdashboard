@@ -1,4 +1,9 @@
-import { drafting, asksSelf, unsupportedRiskFilter } from "./chat-intent";
+import {
+  managementRequest,
+  drafting,
+  asksSelf,
+  unsupportedRiskFilter,
+} from "./chat-intent";
 import { mixed, notice } from "./chat-access";
 import { readPublishedChatPolicy, type ChatCategories } from "./chat-policy";
 import { z } from "zod";
@@ -65,8 +70,8 @@ export function riskPlan(
   prior?: RiskContext,
 ): RiskContext | undefined {
   const q = question.normalize("NFKC").replace(/\s/g, "");
-  if (quickRate(q)) return;
-  const route = agentRoute(identity, q);
+  if (quickRate(q) || managementRequest(question)) return;
+  const route = agentRoute(identity, question);
   if (!prior && route.mode !== "risk") return;
   const depth = requestedDepth(q);
   const follow =

@@ -27,6 +27,7 @@ import { querySourceReports, type WeekReference } from "./week-query";
 export type WeekContext = {
   count: number;
   authorCount?: boolean;
+  submissionList?: boolean;
   sharedVersion?: string;
   cutoffDate: string;
   firstCutoff?: string;

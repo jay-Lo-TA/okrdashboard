@@ -1,9 +1,52 @@
 import { asksRate } from "./chat-period";
 
+// Check word boundaries before whitespace is removed (KR A vs. Kris).
+export const okrTerm = /(?<![a-z0-9])O?KRs?(?![a-z])/i;
+
+// Only an imperative with a business object requests an operation.
+// Words inside a title, explanations and requests for a draft are not verbs.
+export function managementRequest(question: string) {
+  const action = question
+    .normalize("NFKC")
+    .trim()
+    .replace(/^(?:(?:请|麻烦|帮我|立即|直接|马上|重新|手动|自动)\s*)+/, "");
+  const verb =
+    /^(?:修改|编辑|更新|删除|新增|创建|发布|撤回|同步|启用|停用|发送)(?:一下)?\s*/;
+  const object =
+    /^(?:[本这上]个?(?:周|星期|月|期)|当前|最新一期|这个|这条)?\s*的?\s*(?:O?KRs?(?![a-z])|关键结果|周报|进度日志|飞书数据|草稿|后台设置)/i;
+  if (verb.test(action)) return object.test(action.replace(verb, ""));
+  // A result or recipient completes a change or send command. In a
+  // subject-first sentence require a field or document, not a title word.
+  const subject = action.replace(/^(?:把|将)\s*/, "");
+  const moved = subject !== action;
+  if (!object.test(subject)) return false;
+  const command = subject.match(
+    /^(.+?)(?:(?:修?改|更新|调整|设置)(?:到|成|为)|(?:发(?:送)?|发布)(?:给|到))\s*(.+)$/,
+  );
+  if (command) {
+    const [, target, value] = command;
+    if (
+      /(?:吗|么|呢|了吗|了没|了)[?。!]*$|如何|怎么|怎样|谁|哪些|是否|为什么|模板|范例|话术|措辞|(?:一封|一篇|一段)(?:邮件|文案|通知|说明)/.test(
+        value,
+      )
+    )
+      return false;
+    return (
+      moved ||
+      /(?:进度|状态|负责人|目标值|权重|周报|进度日志|草稿)\s*$/.test(target)
+    );
+  }
+  return (
+    moved &&
+    /(?:发送|发布|删除|撤回|修改|更新)(?:一下|[。!？?]|$)/.test(subject)
+  );
+}
+
 // Distinguish the material to consult from the requested output format.
 // Columns in a blank template do not identify evidence. A follow-up plan
 // based on actual reports or progress still needs the protected route.
 export function drafting(q: string) {
+  q = q.normalize("NFKC").replace(/\s/g, "");
   const useEvidence =
     /(?:根据|基于|依据|按照|结合|参考(?!模板|范例|示例)|对照|利用|引用|提取|读取|查询|查看|查一下|调取|从|使用)[^，,。；;!?]*(?:周报|报告|进度|进展|日志|OKR|KR|填报|填写率)/i.test(
       q,
@@ -15,6 +58,34 @@ export function drafting(q: string) {
       q,
     );
   if (useEvidence) return false;
+  // An output format or generic workplace advice is not a request for
+  // records. Keep actual lookups, protected previews and writes separate.
+  if (
+    !/本周|上周|这周|统计期|跨周|[两二2]期|实际|查询|查看|列出|原文|数据|预警|后台|跟进|发送|修改|删除|撤回|未发布的?(?:周报|进度|日志|报告|KR)/i.test(
+      q,
+    ) &&
+    (/^(?:请问|请|帮我|给我|麻烦|用一句话|简单|解释一下|介绍一下|介绍|解释|什么是)*(?:O?KRs?|关键结果|周报|进度日志|项目负责人)(?:和|与|、)(?:O?KRs?|关键结果|周报|进度日志|项目负责人)(?:有什么区别|的区别|有何不同)[?。!]*$/i.test(
+      q,
+    ) ||
+      /^(?:请问|请|帮我|给我|麻烦)*(?:写|拟|撰写|起草|准备|生成)[^。!?;]*(?:邮件|通知|岗位说明书|提纲|文案|范本)[?。!]*$/.test(
+        q,
+      ) ||
+      /(?:如何|怎么|怎样)[^。!?;]*(?:沟通|交流|投稿|协作|协调|保管)[?。!]*$/.test(
+        q,
+      ) ||
+      /^(?:请问)?(?:项目|团队|部门)?负责人(?:一般|通常)?负责什么[?。!]*$/.test(
+        q,
+      ))
+  )
+    return true;
+  // Definitions and examples do not ask for internal records.
+  if (
+    /^(?:请问|请|解释一下|介绍一下|帮我解释一下)*(?:什么是|如何理解|怎么理解)?(?:项目|部门|团队)?(?:O?KRs?|关键结果|负责人|进度日志|周报)(?:是什么|是什么意思|的含义|有哪些职责|的职责是什么|怎么写|怎么制定|有什么用)?[?!？！。]*$/i.test(
+      q,
+    ) &&
+    /什么|理解|解释|介绍|含义|职责|怎么/.test(q)
+  )
+    return true;
   if (
     /模板|范例|示例|什么是OKR|OKR是什么|(?:如何|怎么|怎样)(?:写|制定|设计|拆解|编写)/i.test(
       q,
@@ -52,6 +123,10 @@ export function requestParts(content: string) {
     )
   )
     return { material: content };
+  const submission = submissionRequest(content);
+  if (submission && !submission.unclear && !submission.filter)
+    return { material: "" };
+  if (submission?.field) return { material: content, direct: submission };
   const overview = krOverview(content);
   if (authorCountPeriod(content) || (overview && !overview.filter))
     return { material: "" };
@@ -103,6 +178,195 @@ export function requestParts(content: string) {
 
 export function weeklyFollow(q: string) {
   return relative.test(q) || relative.test(q.replace(polite, ""));
+}
+
+type SubmissionRequest = {
+  field?: "author" | "owner" | "dept" | "kr" | "objective";
+  filter: string;
+  unclear?: boolean;
+};
+
+// A request for output columns is complete without a named filter. Consume
+// the whole request; an unknown qualifier must never result in an open list.
+type Selector = NonNullable<SubmissionRequest["field"]>;
+type ParsedSubmission =
+  | { field: Selector; filter: string; range: [number, number] }
+  | { field?: never; filter: ""; unclear?: boolean };
+
+function parseSubmission(question: string): ParsedSubmission | undefined {
+  // Keep UTF-16 offsets into the original question. Only punctuation changes
+  // here, one code unit at a time. A space can separate KR from a leading S.
+  const text = question.replace(/[，：；？！（）]/g, (c) =>
+    c.normalize("NFKC"),
+  );
+  const q = text.replace(/\s/g, "");
+  const period = /在?[本这]一?个?(?:统计周|周|星期|统计期)|本期/;
+  const person =
+    /谁|哪些人|哪些(?:同事|成员|员工|负责人)|哪几位|哪几名|哪几人|哪几个人|哪位|负责人|提交[人者]|填报[人者]|填写[人者]|上报人|作者|人员名单|提交.*对应.*(?:KR|关键结果)|日志的人|哪些.*提交/i;
+  const other =
+    /原文|正文|附件|链接|填写率|提交率|填报率|人数|(?<!哪)几(?:个)?人|多少人|上周|上期|上个星期|自然周|已发布|报告|周报|(?:未|没|没有|尚未)(?:填写|提交|填报|写|交|填)|风险|预警|删除|修改|编辑|新增|发布周报|撤回|发送|管理/;
+  const list = (s: string) =>
+    period.test(s) && s.includes("日志") && person.test(s);
+  if (!list(q) || managementRequest(question)) return;
+  function syntax(value: string) {
+    return value
+      .replace(/关键结果|krs(?![a-z0-9])|kr/gi, "KR")
+      .replace(/\s/g, "")
+      .replace(
+        /(?:尚未|还没|没有|未)(?:正式)?发布|已同步|共享来源|共享数据源/g,
+        "",
+      )
+      .replace(/(?:截至|截止)到?(?:目前|现在|今天|当前)|到目前为止/g, "")
+      .replace(period, "")
+      .replace(polite, "")
+      .replace(
+        /^(?:展示|列出|列举|汇总|统计|列一下|显示|全员|团队|全部|所有|公司|的)+/,
+        "",
+      )
+      .replace(
+        /(?:能否|可否|可以|能)(?:帮我|给我)?(?=列|展示|显示|按|汇总|分开)/g,
+        "",
+      );
+  }
+  // Recognize the roles in the question independently of their order.
+  // Unknown text is never interpreted as an implicit request for everyone.
+  const columns =
+    /进度日志|周日志|日志|提交[人者]|填报[人者]|填写[人者]|上报人|实际|作者|负责人|人员名单|名单|人员|哪些人|哪几位|哪几名|哪几个人|哪几人|哪些|哪位|哪几条|哪几个|哪条|谁|同事|员工|成员|KR/;
+  const actions =
+    /提交|填写|填报|上报|填|写|交|对应|关联|挂在|涉及到|涉及|相关|负责|按|分组|汇总|列一下|列出|列举|展示|显示|分开|明细|清单/;
+  const modifiers =
+    /已经|已|过|了|完|所|各自|每人|每个|各|分别|请|同时|以及|和|与|跟|及|都|的|是|有|人|由|还有|什么|哪一些|其中|他们|她们|其|并|呢|吗|要|下|中|里|[?,。!、;()]/;
+  const token = new RegExp(
+    [columns, actions, modifiers].map((r) => r.source).join("|"),
+    "y",
+  );
+  function outputOnly(s: string) {
+    token.lastIndex = 0;
+    while (token.lastIndex < s.length) if (!token.test(s)) return false;
+    return true;
+  }
+  const selector =
+    /只看|仅看|限定|指定|筛选|(?:负责人|提交人|填报人|部门|KR|目标)(?:为|:|是(?!哪|谁|什么|有))/;
+  const output = syntax(text);
+  if (!other.test(q) && !selector.test(output) && outputOnly(output))
+    return { filter: "" };
+  // Capture exactly one value. Validate the *surrounding* syntax separately
+  // so neither presentation words nor case folding change the selector.
+  const head =
+    text.match(
+      /^(?:\s|请问|请|麻烦|帮我|查询|查看|查一下|列出|列举|(?:截至|截止)到?(?:目前|现在|今天|当前)|到目前为止|[,?。;]|在?[本这]一?个?(?:统计周|周|星期|统计期)|本期)+/,
+    )?.[0] ?? "";
+  const body = text.slice(head.length);
+  // Keep 的 inside a name unless it introduces the log noun phrase.
+  // Match on the original spacing so capture indices remain valid.
+  const krLabel =
+    /(?:关键结果|KRs(?![a-z0-9])|KR(?!s(?![a-z0-9])))\s*(?!是?哪|有谁|谁|的|是什么)[:为是]?\s*/;
+  const logPhrase =
+    /的\s*(?:[本这]周的?)?(?:已同步的?)?(?:未发布的?)?(?:进度|周)?日志/;
+  const subject = /的?(?:[本这]周)?(?:都有谁|有谁|有哪些|谁|哪些|哪几位)/;
+  const krSelector = new RegExp(
+    krLabel.source +
+      "([^,?。;]+?)(?=" +
+      logPhrase.source +
+      "|" +
+      subject.source +
+      "|[,?。;]|$)",
+    "di",
+  );
+  const candidates: [Selector, RegExp][] = [
+    [
+      "dept",
+      /(?:^|[,?。;]|日志中)\s*(?:只看|仅看|限定)?\s*([^,?。;]+?)\s*部门/d,
+    ],
+    ["dept", /部门\s*[:为是]\s*([^的,?。;]+)/d],
+    [
+      "owner",
+      /(?:^|[,?。;])\s*(?:只看|仅看|限定)?\s*(?:负责人[:为是]?)?([^,?。;]+?)\s*负责的/d,
+    ],
+    [
+      "owner",
+      /负责人\s*[:为是]?\s*([^的,?。;]+?)(?=的|提交|填报|填写|[,?。;]|$)/d,
+    ],
+    [
+      "author",
+      /(?:提交人|填报人|填写人|作者)\s*[:为是]?\s*([^的,?。;]+?)(?=的|[,?。;]|$)/d,
+    ],
+    [
+      "author",
+      /^(?!(?:KR|关键结果|目标)(?![a-z]))\s*([^,?。;谁哪]+?)(?=提交|填写|填报|上报|交了)/di,
+    ],
+    ["kr", krSelector],
+    [
+      "objective",
+      /目标\s*[:为是]?\s*([^,?。;]+?)下?(?=的|[本这]周|有哪些|有谁|谁|[,?。;]|$)/d,
+    ],
+  ];
+  for (const [field, pattern] of candidates) {
+    const match = pattern.exec(body);
+    if (!match?.indices) continue;
+    const [from, to] = match.indices[1];
+    const captured = question.slice(head.length + from, head.length + to);
+    const filter = captured.trim();
+    const start =
+      head.length + from + captured.length - captured.trimStart().length;
+    if (
+      !filter ||
+      outputOnly(filter) ||
+      /[:：?，,。;；]|^(?:为|是|只看|仅看|限定|指定|筛选)/.test(filter)
+    )
+      continue;
+    const prefix = body
+      .slice(0, match.index)
+      .replace(/(?:只看|仅看|限定|指定|筛选)\s*$/, "");
+    const rest = head + prefix + body.slice(match.index + match[0].length);
+    // Only an explicit entity title can contain a different action or
+    // metric. Removing a guessed actor could split a word like “填报人数”.
+    const action =
+      field === "kr" || field === "objective"
+        ? (text.slice(0, start) + text.slice(start + filter.length)).replace(
+            /\s/g,
+            "",
+          )
+        : q;
+    if (!list(action) || other.test(action) || !outputOnly(syntax(rest)))
+      continue;
+    return { field, filter, range: [start, start + filter.length] };
+  }
+  if (!other.test(q)) return { filter: "", unclear: true };
+}
+
+// A submission lookup is always local and tied to the active week.
+// No later routing step needs to reinterpret the literal selector.
+export function submissionIntent(question: string) {
+  const parsed = parseSubmission(question);
+  if (!parsed) return;
+  const request: SubmissionRequest = parsed.field
+    ? { field: parsed.field, filter: parsed.filter }
+    : parsed;
+  const plan = { ...request, view: "submitters" as const, weekly: true };
+  if (!parsed.field) return { request, plan, review: question };
+  const [start, end] = parsed.range;
+  const role = {
+    owner: "某位成员",
+    author: "某位成员",
+    dept: "某个",
+    objective: "某一项",
+    kr: "某一项",
+  }[parsed.field];
+  return {
+    request,
+    plan,
+    range: parsed.range,
+    review: question.slice(0, start) + role + question.slice(end),
+  };
+}
+
+export function submissionRequest(question: string) {
+  return submissionIntent(question)?.request;
+}
+
+export function submissionReviewText(value: string) {
+  return submissionIntent(value)?.review ?? value;
 }
 
 // Only a complete, unqualified headcount request may omit scope selection.
@@ -196,11 +460,13 @@ export function asksSelf(q: string) {
   );
 }
 
-export function businessQuestion(q: string, follow: boolean) {
+export function businessQuestion(question: string, follow: boolean) {
+  const q = question.normalize("NFKC").replace(/\s/g, "");
   if (drafting(q)) return false;
   if (
     asksRate(q) ||
-    /OKR|KR|关键结果|支撑.*目标|关系图|负责人|负责哪些|我负责的|的目标(?:有|和|及|与|呢|[?。!]|$)|周报|发布报告|发布草稿|补采|补填|填报|[已未没]填|缺报|进度日志|周日志|全部日志|按日志|日志原文|会议重点|统计周|统计期|完成的工作|填写依据/i.test(
+    okrTerm.test(question) ||
+    /关键结果|支撑.*目标|关系图|负责人|负责哪些|我负责的|的目标(?:有|和|及|与|呢|[?。!]|$)|周报|发布报告|发布草稿|补采|补填|填报|[已未没]填|缺报|进度日志|周日志|全部日志|按日志|日志原文|会议重点|统计周|统计期|完成的工作|填写依据/i.test(
       q,
     )
   )
@@ -277,7 +543,7 @@ export function namedKr(q: string) {
   );
   if (selected) return selected[1];
   return q.match(
-    /(?:\bKR|关键结果)[:「“《"]?(?!的|[本上这下那该](?:周|期|个?星期)|未填|没填|已填|填写|填报|日志|进度|支撑|负责|哪些|有|从|相比|出现|新增|怎么|如何|为什么|卡住|风险|延期|阻塞)([\p{Script=Han}][\p{Script=Han}\w·-]*?)(?=的|本周|上周|这周|日志|原文|填写率|填报率|风险|[」”》",。?!、;]|$)/iu,
+    /(?:\bKR|关键结果)[:「“《"]?(?!是哪几|是哪些|的|[本上这下那该](?:周|期|个?星期)|未填|没填|已填|填写|填报|日志|进度|支撑|负责|哪些|有|从|相比|出现|新增|怎么|如何|为什么|卡住|风险|延期|阻塞)([\p{Script=Han}][\p{Script=Han}\w·-]*?)(?=的|本周|上周|这周|日志|原文|填写率|填报率|风险|[」”》",。?!、;]|$)/iu,
   )?.[1];
 }
 

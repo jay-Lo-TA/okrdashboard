@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { agentRoute } from "./agent-runtime";
+import { submissionReviewText as reviewText } from "./chat-intent";
 import { privateRequest } from "./chat-input";
 import type { Model } from "./types";
 import { chat, ModelResponseError, ModelTimeoutError } from "./model-client";
@@ -94,9 +95,16 @@ export async function evaluateRules(
         .sort((a, b) => a.id.localeCompare(b.id))
     : undefined;
   const content = JSON.stringify({
-    question,
-    rules: samples ? rules.map(({ id, intent }) => ({ id, intent })) : rules,
-    samples,
+    question: reviewText(question),
+    rules: rules.map(({ id, intent, positive, negative }) => ({
+      id,
+      intent: reviewText(intent),
+      ...(!samples && {
+        positive: reviewText(positive),
+        negative: reviewText(negative),
+      }),
+    })),
+    samples: samples?.map((s) => ({ ...s, text: reviewText(s.text) })),
   });
   if (
     Buffer.byteLength(content) > 65536 ||
