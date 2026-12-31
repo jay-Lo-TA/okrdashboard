@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { catalogMetadata, fieldKeys, roles } from "../../lib/types";
 import {
   modelProviders,
@@ -7,7 +7,12 @@ import {
   sameModelConnection,
 } from "../../lib/model-providers";
 import "./style.css";
-import { sessionFetch, signOut, watchSession } from "../../public/session.js";
+import {
+  requestId,
+  sessionFetch,
+  signOut,
+  watchSession,
+} from "../../public/session.js";
 import { reportPeriod } from "../../lib/schedule-time";
 import { ModelOptions, SelectField, StatusChecks } from "./fields";
 import { ReportScheduleForm } from "./report-schedule";
@@ -16,6 +21,7 @@ import { ReportHistory, WeekPublications } from "./report-history";
 import { WeekManagement, type RuleState } from "./week-management";
 import { Workbench, type Job } from "./workbench";
 import { Icon } from "./icons";
+import { SourceSharing } from "./source-sharing";
 import { ChatAccessSettings, RuleSummary } from "./chat-access-settings";
 import {
   SystemInstructionEditor,
@@ -135,6 +141,9 @@ export default function Admin() {
     { id: string; name: string; version: number; statuses?: string[] }[]
   >([]);
   const [sourceLoaded, setSourceLoaded] = useState(false);
+  const [sharingRefresh, setSharingRefresh] = useState(0);
+  const [saveUnknown, setSaveUnknown] = useState(false);
+  const edits = useRef(0);
   const sourceForSave = {
     ...source,
     catalog: catalog ? catalogMetadata(catalog) : undefined,
@@ -147,15 +156,20 @@ export default function Admin() {
   const canRetainKey =
     loadedModel?.keyConfigured &&
     sameModelConnection(loadedModel, model.baseUrl, provider);
-  function applySourceRecord(record: Row | null) {
+  function applySourceRecord(record: Row | null, keepEdits = false) {
     const metadata = record?.data.catalog
       ? catalogMetadata(record.data.catalog)
       : undefined;
     const value = record
       ? { ...record.data, catalog: metadata, id: record.id, secret: "" }
       : initialSource;
-    setSource(value);
-    setCatalog(metadata || null);
+    if (!keepEdits) {
+      setSource(value);
+      setCatalog(metadata || null);
+    } else {
+      setSource((current) => ({ ...current, id: value.id }));
+    }
+    setSaveUnknown(false);
     setSavedSource({ ...value, catalog: metadata });
     setSourceRecord(record);
     setSourceVersions(
@@ -174,6 +188,49 @@ export default function Admin() {
     );
     setSourceLoaded(true);
   }
+  async function saveSource() {
+    const saveRequestId = requestId();
+    const start = edits.current;
+    let saved;
+    try {
+      saved = await api(
+        "admin/data-source",
+        "POST",
+        { ...sourceForSave, saveRequestId },
+        AbortSignal.timeout(20000),
+      );
+      if (!saved?.id || saved.data?.saveRequestId !== saveRequestId)
+        throw new Error("数据源保存回执不匹配");
+    } catch (error) {
+      // A disconnected response can follow a successful commit. Only the
+      // matching attempt proves this save, even for identical Wiki names.
+      setSharingRefresh((n) => n + 1);
+      saved = await api(
+        "admin/data-source",
+        "GET",
+        undefined,
+        AbortSignal.timeout(15000),
+      ).catch(() => undefined);
+      if (!saved?.id || saved.data?.saveRequestId !== saveRequestId) {
+        if (
+          saved !== undefined &&
+          saved?.id === sourceRecord?.id &&
+          error instanceof Error &&
+          "status" in error
+        ) {
+          setSaveUnknown(false);
+          throw error;
+        }
+        setSaveUnknown(true);
+        throw new Error(
+          "无法核实本次保存结果，已保留输入。请核对最新配置后再操作。",
+          { cause: error },
+        );
+      }
+    }
+    applySourceRecord(saved, edits.current !== start);
+  }
+
   const [run, setRun] = useState<Row>({
     ...reportPeriod("currentWeek", new Date()),
     snapshotId: "",
@@ -351,6 +408,8 @@ export default function Admin() {
             j.input?.snapshotId,
           ]),
         );
+        if (lastOutputs && outputs !== lastOutputs)
+          setSharingRefresh((n) => n + 1);
         if (force || outputs !== lastOutputs) {
           const [sn, r] = await Promise.all([
             api("admin/snapshots"),
@@ -382,7 +441,10 @@ export default function Admin() {
         inflight = false;
       }
     }
-    const onFocus = () => void refresh(true);
+    const onFocus = () => {
+      setSharingRefresh((n) => n + 1);
+      void refresh(true);
+    };
     const timer = setInterval(() => void refresh(), 2500);
     window.addEventListener("focus", onFocus);
     window.addEventListener("pageshow", onFocus);
@@ -570,7 +632,11 @@ export default function Admin() {
                   <button
                     className="secondary"
                     disabled={
-                      busy || sourceDirty || !sourceLoaded || !sourceRecord
+                      busy ||
+                      saveUnknown ||
+                      sourceDirty ||
+                      !sourceLoaded ||
+                      !sourceRecord
                     }
                     onClick={() => sync(true)}
                   >
@@ -585,11 +651,13 @@ export default function Admin() {
               >
                 {!sourceLoaded
                   ? "数据源配置尚未加载。"
-                  : sourceDirty
-                    ? "有未保存更改。请先点击“保存配置”，再拉取数据。"
-                    : sourceRecord
-                      ? `已保存 v${sourceRecord.version} · ${new Date(sourceRecord.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} · 已映射 ${Object.values(savedSource.tables).reduce((count: number, table: any) => count + Object.keys(table.fields || {}).length, 0)} 个字段。`
-                      : "尚未保存数据源配置。"}
+                  : saveUnknown
+                    ? "保存结果待核实，当前输入已保留。"
+                    : sourceDirty
+                      ? "有未保存更改。请先点击“保存配置”，再拉取数据。"
+                      : sourceRecord
+                        ? `已保存 v${sourceRecord.version} · ${new Date(sourceRecord.created_at).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai" })} · 已映射 ${Object.values(savedSource.tables).reduce((count: number, table: any) => count + Object.keys(table.fields || {}).length, 0)} 个字段。`
+                        : "尚未保存数据源配置。"}
                 <p>“测试连接”只读取表结构，不会保存配置或字段映射。</p>
                 {!sourceLoaded && (
                   <button
@@ -601,16 +669,19 @@ export default function Admin() {
                   </button>
                 )}
               </div>
+              <SourceSharing
+                key={sourceRecord?.id ?? "new"}
+                api={api}
+                configId={sourceRecord?.id}
+                dirty={busy || saveUnknown || sourceDirty || !sourceLoaded}
+                refreshKey={sharingRefresh}
+              />
               <form
                 id="data-source-form"
-                onSubmit={submit(async () => {
-                  const saved = await api(
-                    "admin/data-source",
-                    "POST",
-                    sourceForSave,
-                  );
-                  applySourceRecord(saved);
-                }, "数据源已保存，请手动拉取数据")}
+                onChange={() => {
+                  edits.current++;
+                }}
+                onSubmit={submit(saveSource, "数据源已保存，请手动拉取数据")}
               >
                 <section className="panel">
                   <h3>连接设置</h3>

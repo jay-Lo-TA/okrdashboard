@@ -1,7 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { randomUUID } from "node:crypto";
 import { query, transaction, pool, configuration } from "../lib/db";
-import { client } from "../lib/feishu";
+import { client, sourceKey } from "../lib/feishu";
+import {
+  beginWikiCheck,
+  invalidateWikiTarget,
+  activateSnapshot,
+} from "../lib/shared-source";
 import { writeSnapshot } from "../lib/okr-snapshot";
 import { generate, type ReportCheckpoint } from "../lib/reports";
 import { readReportEvidence } from "../lib/report-evidence";
@@ -93,13 +98,48 @@ async function syncSnapshot(
   }
   if (runId && run?.snapshot_id) return archive(runId, run.snapshot_id);
   const cfg = await configuration(job.input.configId, "source");
+  // Commit Wiki resolution independently of table reads and snapshot writes.
+  // A worker which lost its lease cannot invalidate a newer decision.
+  const wiki = new URL(cfg.data.url).pathname.startsWith("/wiki/")
+    ? await transaction(async (c) => {
+        await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
+        await lockClaim(c, job);
+        return beginWikiCheck(c, cfg.id);
+      })
+    : undefined;
   const snapshot = await client(cfg.data).sync(
     cfg.data,
     stage,
     job.input.weekUpdate ? job.input.sourceKey : run?.source_key,
+    wiki
+      ? async (base) => {
+          // Compare Base targets using the active mapping, not the job's old table IDs.
+          const key =
+            base === null ? null : sourceKey(wiki.historical ?? cfg.data, base);
+          if (key === wiki.sourceKey) return;
+          await transaction(async (c) => {
+            await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
+            await lockClaim(c, job);
+            if (wiki.historical) {
+              const valid = await c.query(
+                `SELECT 1 FROM jobs WHERE id=$1 AND input->>'configId'=$2
+                 AND heartbeat_at >= clock_timestamp()-interval '2 minutes'
+                 AND (NOT (input ? 'confirmed') OR EXISTS (
+                   SELECT 1 FROM admins a WHERE a.id::text=jobs.input#>>'{confirmed,adminId}'
+                   AND a.enabled AND a.role='admin' AND NOT a.must_change_password FOR SHARE))`,
+                [job.id, cfg.id],
+              );
+              if (!valid.rowCount)
+                throw new Error("历史同步任务已过期或授权已失效");
+            }
+            await invalidateWikiTarget(c, wiki, key);
+          });
+        }
+      : undefined,
   );
   const id = randomUUID();
   await transaction(async (c) => {
+    await c.query("SELECT pg_advisory_xact_lock(726452)");
     await c.query("SELECT id FROM app_state WHERE id=1 FOR UPDATE");
     await lockClaim(c, job);
     const update = job.input.weekUpdate
@@ -115,7 +155,7 @@ async function syncSnapshot(
       if (!result.rows.some((r) => r.id === runId))
         throw new Error("同步时点已处理，请检查同步记录");
     }
-    await c.query("UPDATE app_state SET snapshot_id=$1 WHERE id=1", [id]);
+    await activateSnapshot(c, id, wiki);
     if (job.kind === "report") {
       const input = { ...job.input, snapshotId: id };
       await c.query("UPDATE jobs SET input=$2 WHERE id=$1", [job.id, input]);

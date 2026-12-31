@@ -369,6 +369,10 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
             "chat_draft",
             "chat_policy_trials",
             "chat_policy_preview",
+            "shared_source",
+            "share_revision",
+            "share_preview",
+            "share_check",
           ]) {
             await app.query(
               `UPDATE app_state SET ${column}=${column} WHERE id=1 RETURNING ${column}`,

@@ -1,3 +1,4 @@
+import { changeSourceSharing, readSourceSharing } from "./shared-source";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { memoryScope, visibleMemories } from "./chat-history";
@@ -560,6 +561,21 @@ export async function handle(req: Request, parts: string[]) {
       return json({ ok: true });
     }
     if (parts[1] === "trials") return await handleTrial(req, parts, user.id);
+    if (path === "admin/source-sharing" && method === "GET")
+      return json(await readSourceSharing());
+    if (
+      parts[1] === "source-sharing" &&
+      parts.length === 3 &&
+      method === "POST"
+    ) {
+      const action = z.enum(["preview", "cancel", "publish"]).parse(parts[2]);
+      return json(
+        await changeSourceSharing(action, await req.json().catch(() => null), {
+          id: user.id,
+          session: digest(cookie(req)),
+        }),
+      );
+    }
     if (path === "admin/data-source" && method === "GET") {
       const current = exposed(await latest("source"));
       if (!current) return json(null);
@@ -591,7 +607,12 @@ export async function handle(req: Request, parts: string[]) {
         !/^\/(base|wiki)\/[\w]+/.test(url.pathname)
       )
         throw new HttpError(400, "仅支持 https 飞书 Base/Wiki 链接");
-      return json(exposed(await save("source", { ...data, encryptedSecret })));
+      const saveRequestId = z.uuid().optional().parse(body.saveRequestId);
+      return json(
+        exposed(
+          await save("source", { ...data, encryptedSecret, saveRequestId }),
+        ),
+      );
     }
     if (path === "admin/data-source/test" && method === "POST") {
       const body = z
