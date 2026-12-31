@@ -533,7 +533,9 @@ export async function answerCalendarWeeks(
         ? unavailable("原统计期来源已失效，请重新查询。")
         : undefined;
     if (manage)
-      return clarify("首页只支持查询已发布的数据，不能执行管理操作。");
+      return clarify(
+        "首页仅支持只读查询有权查看的 OKR 和进度日志，不能执行管理操作。",
+      );
     const unclear = () =>
       clarify("请指定统计期，例如本周、上周、近四周，或起止截止日期。");
     if (

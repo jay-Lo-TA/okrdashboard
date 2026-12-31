@@ -3,6 +3,8 @@ import { mixed } from "./chat-access";
 import { agentRoute } from "./agent-runtime";
 import {
   authorCountPeriod,
+  submissionIntent,
+  managementRequest,
   businessQuestion,
   drafting,
   krOverview,
@@ -17,19 +19,29 @@ import { businessQueries, type BusinessClient } from "./query-db";
 import { digest } from "./security";
 import { currentSharedSource } from "./shared-source";
 import { answerCalendarWeeks, answerKrOverview } from "./chat-weekly";
+import { submissionLines } from "./chat-submitters";
 import { memberCalendar } from "./week-history";
 
 type Grant = NonNullable<Awaited<ReturnType<typeof currentSharedSource>>>;
 type View =
-  "objectives" | "graph" | "people" | "logs" | "summary" | "authors" | "rate";
+  | "submitters"
+  | "objectives"
+  | "graph"
+  | "people"
+  | "logs"
+  | "summary"
+  | "authors"
+  | "rate";
 export type SharedPlan = {
   versionId: string;
   at: string;
   view: View;
   filter: string;
-  field?: "dept" | "owner" | "author" | "node";
+  field?: "dept" | "owner" | "author" | "node" | "kr" | "objective";
   weekly: boolean;
   previousId?: string;
+  unclear?: boolean;
+  unsynced?: boolean;
   attachments?: boolean;
   krList?: boolean;
   both?: boolean;
@@ -51,6 +63,19 @@ export function sharedCategories(view: View): typeof mixed {
   return mixed;
 }
 
+async function sourceState(db: Database) {
+  const {
+    rows: [state],
+  } = await db.query(
+    "SELECT shared_source IS NOT NULL AS enabled,snapshot_id IS NULL AS unsynced FROM app_state WHERE id=1",
+  );
+  return {
+    enabled: state?.enabled,
+    unsynced: state?.unsynced,
+    grant: state?.enabled ? await currentSharedSource(db) : null,
+  };
+}
+
 // Only direct reads of synchronized records use this path. Keep published
 // reports, calendar comparisons and risk analysis on their own routes.
 export async function planShared(
@@ -59,6 +84,17 @@ export async function planShared(
   conversationId: string,
   question: string,
 ): Promise<SharedPlan | undefined> {
+  if (managementRequest(question)) return;
+  const submission = submissionIntent(question);
+  if (submission && !submission.request.unclear) {
+    const { grant, unsynced } = await sourceState(db);
+    return {
+      ...submission.plan,
+      at: new Date().toISOString(),
+      versionId: grant ? stamp(grant) : "",
+      unsynced,
+    };
+  }
   const q = compact(question).replace(/[?!。]+$/, "");
   if (
     /^(?:那|请问|请|这个|这条)*(?:它|该KR|此KR|这个KR|这条KR)(?:的)?(?:支撑|关联|对应|属于|上级|父目标)/i.test(
@@ -73,8 +109,10 @@ export async function planShared(
     .replace(both ? /上周/ : /^$/, "")
     .replace(/(?:尚未|未|还没|没有)(?:正式)?发布/g, "");
   if (
-    agentRoute({ kind: "home", accountId, conversationId }, direct).mode ===
-      "risk" ||
+    agentRoute(
+      { kind: "home", accountId, conversationId },
+      submission ? question : direct,
+    ).mode === "risk" ||
     drafting(q) ||
     /风险|预警|阻塞|延期|草稿|管理|^同步|编辑|更新|修改|删除|撤回|新增|创建|启用|停用|写入|发送|帮我写|^(?:请|帮我)?发布/.test(
       direct,
@@ -117,13 +155,17 @@ export async function planShared(
       !week.ownerChoices
     ) {
       priorVersion = week.sharedVersion;
-      if (week.authorCount) currentFollow = "authors";
+      if (week.submissionList) currentFollow = "submitters";
+      else if (week.authorCount) currentFollow = "authors";
       else if (week.view === "logs")
         currentFollow = week.details?.includes("analysis") ? "summary" : "logs";
       else if (week.view === "trend") currentFollow = "rate";
     }
     if (last?.type === "shared") {
       const { versionId, filter, field, at, weekly } = last;
+      const keepList =
+        last.view === "submitters" &&
+        !/原文|正文|附件|链接|日志|具体内容/.test(q);
       return {
         versionId,
         previousId: row.id,
@@ -132,13 +174,15 @@ export async function planShared(
         field,
         at,
         weekly: weekly || weeklyFollow(q),
-        view: weeklyFollow(q)
-          ? last.view === "graph"
-            ? "summary"
-            : last.view
-          : /负责人/.test(q)
-            ? ("graph" as const)
-            : ("logs" as const),
+        view: keepList
+          ? "submitters"
+          : weeklyFollow(q)
+            ? last.view === "graph"
+              ? "summary"
+              : last.view
+            : /负责人/.test(q)
+              ? ("graph" as const)
+              : ("logs" as const),
       };
     }
   }
@@ -146,21 +190,29 @@ export async function planShared(
   const authors = authorCountPeriod(q);
   if (overview?.kind === "latest" || authors === "latest") return;
   if (
+    !submission &&
     !currentFollow &&
-    !businessQuestion(q, false) &&
+    !businessQuestion(question, false) &&
     !/共享来源|共享数据源|已同步|目标(?:清单|列表|[a-z0-9])|(?:有哪些|列出|全部|所有)(?:目标|成员|人员|日志|附件)|(?:本周|这周|这个星期).*(?:附件|链接|摘要|提交记录)/i.test(
       q,
     )
   )
     return;
-  const {
-    rows: [state],
-  } = await db.query(
-    "SELECT shared_source IS NOT NULL AS enabled FROM app_state WHERE id=1",
-  );
-  if (!state?.enabled && !priorVersion && !/共享来源|共享数据源/.test(q))
+  const { enabled, grant, unsynced } = await sourceState(db);
+  if (
+    !submission &&
+    !enabled &&
+    !priorVersion &&
+    !/共享来源|共享数据源/.test(q)
+  )
     return;
-  const grant = await currentSharedSource(db);
+  if (submission)
+    return {
+      ...submission.plan,
+      at: new Date().toISOString(),
+      versionId: grant ? stamp(grant) : "",
+      unsynced,
+    };
   const relation = direct
     .replace(/^(?:查询|查查|查看|查一下|查)/, "")
     .match(/^(.+?)支撑(?:了)?哪些目标$/)?.[1];
@@ -320,9 +372,19 @@ async function render(db: BusinessClient, grant: Grant, plan: SharedPlan) {
   )
     return;
   const clarify = { clarify: true as const };
-  if (/上周|上期|上个星期|周报|已发布|历史/.test(filter)) return;
+  if (plan.unclear) return clarify;
+  if (
+    view !== "submitters" &&
+    /上周|上期|上个星期|周报|已发布|历史/.test(filter)
+  )
+    return;
   if (filter === "目标" || (filter === "" && field)) return clarify;
-  const match = (s: string) => s.split("；").some((x) => compact(x) === filter);
+  const match = (s: string) =>
+    s
+      .split("；")
+      .some((x) =>
+        view === "submitters" ? x.trim() === filter : compact(x) === filter,
+      );
   if (view === "authors" || view === "rate") {
     if (filter || !period) return clarify;
     if (view === "authors") {
@@ -382,10 +444,21 @@ async function render(db: BusinessClient, grant: Grant, plan: SharedPlan) {
         ),
     );
   } else {
+    const listing = view === "submitters";
     const { rows: nodes } = await db.query<NodeRow>(
-      `SELECT n.*,
-      ARRAY(SELECT parent_id FROM query_api.edges WHERE snapshot_id=n.snapshot_id AND child_id=n.record_id ORDER BY parent_id) AS parents,
-      ARRAY(SELECT child_id FROM query_api.edges WHERE snapshot_id=n.snapshot_id AND parent_id=n.record_id ORDER BY child_id) AS children
+      `SELECT ${listing ? "n.record_id,n.title,n.kind,n.owner" + (field === "dept" ? ",n.dept" : "") : "n.*"}
+      ${
+        !listing || field === "objective"
+          ? `,
+      ARRAY(SELECT parent_id FROM query_api.edges WHERE snapshot_id=n.snapshot_id AND child_id=n.record_id ORDER BY parent_id) AS parents`
+          : ""
+      }
+      ${
+        !listing
+          ? `,
+      ARRAY(SELECT child_id FROM query_api.edges WHERE snapshot_id=n.snapshot_id AND parent_id=n.record_id ORDER BY child_id) AS children`
+          : ""
+      }
       FROM query_api.shared_nodes n WHERE n.snapshot_id=$1 ORDER BY n.position`,
       [grant.snapshotId],
     );
@@ -393,9 +466,22 @@ async function render(db: BusinessClient, grant: Grant, plan: SharedPlan) {
     const names = (ids: string[]) =>
       ids.map((id) => byId.get(id)?.title || "关联未核实").join("、");
     const named =
-      !field || field === "node"
-        ? nodes.filter((n) => match(n.title) || n.record_id === filter)
-        : [];
+      field === "kr" || field === "objective"
+        ? nodes.filter(
+            (n) =>
+              n.kind === (field === "kr" ? "k" : "o") &&
+              (n.title.trim() === filter ||
+                compact(n.title) === filter ||
+                n.record_id === filter ||
+                (field === "objective" &&
+                  (n.title.replace(/^目标\s*/, "") === filter ||
+                    compact(n.title) === "目标" + filter))),
+          )
+        : !field || field === "node"
+          ? nodes.filter((n) => match(n.title) || n.record_id === filter)
+          : [];
+    if ((field === "kr" || field === "objective") && named.length !== 1)
+      return clarify;
     if (filter && (!field || field === "owner")) {
       const {
         rows: [owners],
@@ -416,7 +502,22 @@ async function render(db: BusinessClient, grant: Grant, plan: SharedPlan) {
             ((!field || field === "owner") && match(n.owner))),
     );
     const ids = new Set(scoped.map((n) => n.record_id));
-    if (view === "graph" || view === "objectives") {
+    if (view === "submitters") {
+      if (!period) return;
+      if (filter && field !== "author" && !scoped.length) return clarify;
+      const result = await submissionLines(
+        db,
+        eligible,
+        params,
+        byId,
+        filter && field !== "author" ? [...ids] : null,
+        field === "author" ? filter : undefined,
+        limit,
+      );
+      if (!result) return clarify;
+      lines.push(...result.lines);
+      records.push(...result.records);
+    } else if (view === "graph" || view === "objectives") {
       if (filter && !scoped.length) return clarify;
       const list = scoped.filter((n) =>
         view === "objectives"
@@ -578,7 +679,11 @@ export async function sharedAnswer(plan: SharedPlan) {
   if (!plan.versionId)
     return {
       kind: "unavailable" as const,
-      content: "当前没有已核实的共享来源，无法查询共享数据。",
+      content: plan.unsynced
+        ? "当前尚无已同步且已确认共享的来源，暂时无法核对本周提交记录。"
+        : plan.view === "submitters"
+          ? "当前未指定可核实的共享来源，暂时无法查看本周未发布的提交记录。可另行查询已发布周报。"
+          : "当前没有已核实的共享来源，无法查询共享数据。",
       sources: [],
       required,
     };

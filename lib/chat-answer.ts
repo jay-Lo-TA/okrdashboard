@@ -8,6 +8,9 @@ import {
 import {
   authorCountPeriod,
   businessQuestion,
+  submissionIntent,
+  managementRequest,
+  submissionReviewText,
   krOverview,
   type KrOverview,
   weeklyKrProgress,
@@ -255,6 +258,7 @@ async function respond(
   )
     throw new HttpError(403, "需重新核对风险来源");
   const question = current.content;
+  const list = submissionIntent(question);
   const { published, reuse } = state;
   const { categories } = published;
   if (current.scope) inherit(reuse, current.scope);
@@ -297,11 +301,15 @@ async function respond(
     onText?.(sources.length ? safeBusinessText(content) : content);
   }
   await check();
+  if (managementRequest(question)) return clarify(prompts.unsupported);
   if (current.scope?.shared) {
     const plan = current.scope.shared;
     if (!quick && !(await getDefaultChatModel()))
       throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
-    if (asksSelf(question)) return clarify(prompts.owner);
+    const literalNode =
+      list?.request.field === "kr" || list?.request.field === "objective";
+    if (asksSelf(literalNode ? list.review : question))
+      return clarify(prompts.owner);
     required = sharedCategories(plan.view);
     const closed = required.filter((key) => !categories[key]);
     if (closed.length) return unavailable(notice(closed));
@@ -320,6 +328,10 @@ async function respond(
     await check();
     return result;
   }
+  // An interrupted or legacy turn may have no saved lookup. Never send
+  // a local selector to the general planner when its grant is missing.
+  if (list && !list.request.unclear)
+    return unavailable("无法核实本周提交记录的共享来源，请重新查询。");
   if (quick && !categories.statistics)
     return unavailable(notice(["statistics"]));
   if (quick) {
@@ -342,13 +354,6 @@ async function respond(
   }
   const model = await getDefaultChatModel();
   if (!model) throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
-
-  if (
-    /^(?:请|帮我|立即|直接|马上|重新|手动)*(?:修改|编辑|更新|删除|新增|创建|发布|撤回|同步|启用|停用)(?:一下)?(?:本周|上周|当前|这个|这条|这个月)?(?:的)?(?:KR|关键结果|OKR|周报|进度日志|飞书数据|草稿|后台设置)/i.test(
-      question.normalize("NFKC").replace(/\s/g, ""),
-    )
-  )
-    return clarify(prompts.unsupported);
 
   const overview = krOverview(question);
   async function showOverview(request: KrOverview) {
@@ -414,8 +419,11 @@ async function respond(
         !(await sameSharedWeek(previous, result.sources[0]))
       )
         return unavailable(mismatch);
-      if (result.weekContext)
+      if (result.weekContext) {
         result.weekContext.sharedVersion = previous.versionId;
+        if (previous.view === "submitters")
+          result.weekContext.submissionList = true;
+      }
       result.content =
         "上周取自同源、独立授权的已发布周报。\n" + result.content;
       await deliver(result.content, result.sources);
@@ -449,7 +457,10 @@ async function respond(
     return publishedWeek(result);
   }
   const q = standalone ?? question.normalize("NFKC").replace(/\s/g, "");
-  const business = businessQuestion(q, last?.route === "business");
+  const business = businessQuestion(
+    standalone ?? question,
+    last?.route === "business",
+  );
   if (business && asksSelf(q)) return clarify(prompts.owner);
   const saved = standalone
     ? []
@@ -513,7 +524,7 @@ async function respond(
       .map((m) => {
         inherit(reuse, m.scope);
         return {
-          question: m.question.slice(0, 1000),
+          question: submissionReviewText(m.question).slice(0, 1000),
           answer: m.answer.slice(0, 2000),
         };
       });
@@ -615,7 +626,7 @@ async function respond(
     ) {
       inherit(reuse, last.scope);
       history.push({
-        question: last.question.slice(0, 1000),
+        question: last.question,
         sources: last.sources.slice(0, 10),
       });
     } else state.skipped = true;
@@ -626,7 +637,7 @@ async function respond(
   const legacyTransport = !current.scope && transport !== fetch;
   const aliases = new Map<string, ChatSource>();
   const planHistory = history.map((h) => ({
-    question: h.question,
+    question: submissionReviewText(h.question).slice(0, 1000),
     sources: h.sources.map((s, i) => {
       const target = s.target;
       if (!("id" in target)) return { type: s.type, target };
@@ -1146,7 +1157,7 @@ async function respond(
         role: "user",
         content: businessPayload({
           phase: "answer",
-          question: selection ? history.at(-1)?.question : question,
+          question: selection ? planHistory.at(-1)?.question : question,
           memories: memories.length ? memories : undefined,
           graph:
             graph?.status === "ok"
