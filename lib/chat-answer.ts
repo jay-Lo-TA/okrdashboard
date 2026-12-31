@@ -1,6 +1,10 @@
 import {
   authorCountPeriod,
   businessQuestion,
+  krOverview,
+  type KrOverview,
+  weeklyKrProgress,
+  weeklyFollow,
   requestParts,
   namedKr,
   namedOwner,
@@ -26,7 +30,11 @@ import { queryPublished, queryRelations } from "./chat-data";
 import { restrictedInput } from "./chat-review";
 import { blockedMemory } from "./chat-input";
 import { asksRate, chatPeriod } from "./chat-period";
-import { answerAuthorCount, answerCalendarWeeks } from "./chat-weekly";
+import {
+  answerAuthorCount,
+  answerCalendarWeeks,
+  answerKrOverview,
+} from "./chat-weekly";
 import { answerWeeks } from "./chat-weeks";
 import {
   riskMemoryCopy,
@@ -294,6 +302,24 @@ async function respond(
   const model = await getDefaultChatModel();
   if (!model) throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
 
+  if (
+    /^(?:请|帮我|立即|直接|马上|重新|手动)*(?:修改|编辑|更新|删除|新增|创建|发布|撤回|同步|启用|停用)(?:一下)?(?:本周|上周|当前|这个|这条|这个月)?(?:的)?(?:KR|关键结果|OKR|周报|进度日志|飞书数据|草稿|后台设置)/i.test(
+      question.normalize("NFKC").replace(/\s/g, ""),
+    )
+  )
+    return clarify(prompts.unsupported);
+
+  const overview = krOverview(question);
+  async function showOverview(request: KrOverview) {
+    if (!full) return unavailable(notice(missing));
+    required = mixed;
+    await check();
+    const result = await answerKrOverview(request, now);
+    await deliver(result.content, result.sources);
+    return result;
+  }
+  if (overview) return showOverview(overview);
+
   const anchor = authorCountPeriod(question);
   if (anchor) {
     required = ["people", "statistics", "logs"];
@@ -440,6 +466,11 @@ async function respond(
   )
     return unavailable("原统计期来源已失效，请重新查询。");
   const priorWeek = eligible ? last.week : undefined;
+  if (priorWeek && weeklyFollow(q) && krOverview(last.question)) {
+    if (/上一?个?(?:周|星期)/.test(q)) return showOverview({ kind: "latest" });
+    if (/[本这]个?(?:周|星期)/.test(q))
+      return showOverview({ kind: "current" });
+  }
   if (
     last &&
     !eligible &&
@@ -555,10 +586,17 @@ async function respond(
     filters.node ??
     q.match(/\bKR[:：]?([a-z0-9_-]+)/i)?.[1] ??
     question.match(/(?:周|期)\s+([a-z][\w-]*)\s*的/i)?.[1];
-  const krName = namedKr(q);
+  const progress = weeklyKrProgress(q);
+  const person = namedOwner(q);
+  if (progress && /目标/.test(q) && !node)
+    return clarify("请指定该目标下要核对的 KR。");
+  if (progress && !node && !filters.owner && !dept && !person)
+    return clarify("请明确要查询的负责人、部门或 KR。");
+  const krName = namedKr(
+    progress ? q.replace(/进(?:展|度)(?:情况|如何|怎么样)?[?。!]*$/, "") : q,
+  );
   if (krName && !node?.replace(/\s/g, "").includes(krName))
     return clarify(prompts.node);
-  const person = namedOwner(q);
   if (person && filters.owner && filters.owner !== person)
     return clarify("请核对负责人姓名。");
   if (!filters.owner && /[\p{Script=Han}·]{2,}负责的/u.test(q))
@@ -571,6 +609,7 @@ async function respond(
     dept &&
     hint?.includes("部门") &&
     hint.split("部门")[1] &&
+    !(progress && /^的?(?:KR|关键结果)$/i.test(hint.split("部门")[1])) &&
     !filters.owner &&
     !node
   )
@@ -686,7 +725,11 @@ async function respond(
   }
   if (!plan) throw new HttpError(502, "未能识别查询范围，请重试。");
   if (plan.kind === "weeks") return clarify(prompts.period);
-  if (plan.kind === "clarify") return clarify(prompts[plan.field]);
+  if (plan.kind === "clarify") {
+    if (plan.field === "unsupported" && /哪些(?:KR|关键结果)[?。!]*$/i.test(q))
+      return clarify("请明确要查询的目标、负责人或部门。");
+    return clarify(prompts[plan.field]);
+  }
   const { owner } = plan;
   const selection =
     history.length && last?.answer.startsWith("有多个匹配项，请回复序号选择")

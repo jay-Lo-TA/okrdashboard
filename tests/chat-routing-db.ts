@@ -205,6 +205,47 @@ test("首页取数的会话、访问类别和实际只读身份", async (t) => {
         }
         await root.query("DELETE FROM chat_limits");
       });
+      await t.test("KR 概览只使用当前图和有权限的发布版", async () => {
+        plan = { kind: "clarify", field: "unsupported" };
+        const current = await ask(first, "本周KR进展");
+        assert.match(current.content, /尚未截止.*看板.*20%/s);
+        assert.doesNotMatch(
+          current.reads,
+          /progress_logs|okr_logs|query_api\.progress/,
+        );
+        assert.equal(calls.length, 0);
+        const list = await ask(first, "有哪些KR", current.conversationId);
+        assert.equal(list.sources.length, 4);
+        assert.ok(
+          list.sources.every(
+            (s: { versionId: string }) => s.versionId === snapshotId,
+          ),
+        );
+        assert.equal(calls.length, 0);
+        const previous = await ask(first, "上周关键结果的进度如何？");
+        assert.match(previous.content, /已发布.*联调阻塞/s);
+        assert.equal(previous.sources[0].versionId, releases[2].reportId);
+        assert.doesNotMatch(previous.content, /PRIVATE|当前看板/);
+        assert.equal(calls.length, 0);
+        for (const key of ["nodes", "logs", "analysis"]) {
+          const set = (enabled: boolean) =>
+            root.query(
+              "UPDATE app_state SET chat_policy=jsonb_set(chat_policy,ARRAY['categories',$1],to_jsonb($2::boolean))",
+              [key, enabled],
+            );
+          await set(false);
+          const closed = await ask(
+            admin,
+            key === "nodes" ? "有哪些KR" : "本周KR进展",
+          );
+          assert.match(closed.content, /未开放/);
+          assert.equal(closed.reads, "");
+          assert.deepEqual(closed.sources, []);
+          await set(true);
+        }
+        plan = { kind: "weeks", view: "logs" };
+        await root.query("DELETE FROM chat_limits");
+      });
       const free = await ask(first, "帮我本周安排一个阅读计划");
       assert.equal(free.reads, "");
       assert.deepEqual(free.sources, []);
@@ -465,6 +506,13 @@ test("首页取数的会话、访问类别和实际只读身份", async (t) => {
         unpublished.reads,
         /author_counts|progress_logs|okr_logs/,
       );
+      const noWeek = await ask(first, "上周KR进展");
+      assert.match(noWeek.content, /暂无已发布数据/);
+      assert.deepEqual(noWeek.sources, []);
+      await root.query("UPDATE app_state SET snapshot_id=NULL");
+      const noGraph = await ask(first, "有哪些KR");
+      assert.match(noGraph.content, /暂无.*关系图/);
+      assert.doesNotMatch(noGraph.content, /0 个 KR/);
       delete process.env.OKR_QUERY_DATABASE_URL;
       const down = await ask(second, "查本周填写率");
       assert.match(down.error, /业务检索暂不可用/);

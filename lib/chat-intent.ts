@@ -52,7 +52,9 @@ export function requestParts(content: string) {
     )
   )
     return { material: content };
-  if (authorCountPeriod(content)) return { material: "" };
+  const overview = krOverview(content);
+  if (authorCountPeriod(content) || (overview && !overview.filter))
+    return { material: "" };
   const material = text
     .replace(/[^,;。!?\n]+/gu, (clause) =>
       styleInstruction.test(clause.replace(/\s/g, "")) ? "" : clause,
@@ -132,6 +134,59 @@ export function authorCountPeriod(question: string) {
     /^(?:日志的?填|填日志的?)人(?:数(?:(?:是|有)?多少)?|有多少)$/.test(metric)
   )
     return /^[本这]/.test(period) && period !== "本期" ? "current" : "latest";
+}
+
+// Match the complete request. A name, selection or extra clause must never
+// disappear into an unfiltered graph or week query.
+export type KrOverview =
+  | { kind: "list"; filter?: string }
+  | { kind: "current" | "latest"; filter?: never };
+export function krOverview(question: string): KrOverview | undefined {
+  const q = question
+    .normalize("NFKC")
+    .replace(/\s/g, "")
+    .replace(polite, "")
+    .replace(/(?:呢|吗)?[?。!]*$/, "")
+    .replace(/关键结果|\bkrs?\b/gi, "KR");
+  if (/^(?:列出|列一下|展示|显示|列举)(?:当前|目前)?的?KR$/.test(q))
+    return { kind: "list" };
+  const list = q.match(
+    /^(?:目前|现在|当前|看板上)?(?:列出|列一下|展示|显示|列举)?(.*?)(?:(?:都有|有)?哪些(?:的)?KR|(?:全部|所有|所有的|全部的)KR|KR(?:清单|列表|都有哪些|有哪些))$/,
+  );
+  if (list) {
+    const filter = list[1].replace(/的$/, "");
+    if (/^(?:全团队|团队|全员|公司|目前|当前|现在)?$/.test(filter))
+      return { kind: "list" };
+    if (
+      /^(?:.+部门|目标.+)$/.test(filter) &&
+      !/只看|仅看|筛选|负责|我的|[，,、]/.test(filter)
+    )
+      return { kind: "list", filter };
+    return;
+  }
+  const request = q
+    .replace(/^(?:概述|汇总|总结|介绍|说说)(?:一下)?/, "")
+    .replace(/^(?:团队|全员|整体|所有|全部)的?/, "");
+  const period = request.match(/(?:[本这上]一?个?(?:统计周|周|星期))/)?.[0];
+  if (
+    !period ||
+    !(request.startsWith(period) || request.startsWith("KR" + period))
+  )
+    return;
+  const metric = request.replace(period, "").replace(/^的/, "");
+  if (
+    /^(?:团队|全员|所有|全部|各个|各|整体)?的?KR的?(?:整体|总体)?(?:进展|进度|完成)(?:情况|概览|汇总)?(?:如何|怎么样|怎样|如何了|有哪些)?$/.test(
+      metric,
+    )
+  )
+    return { kind: period.startsWith("上") ? "latest" : "current" };
+}
+
+export function weeklyKrProgress(q: string) {
+  return (
+    week.test(q) &&
+    /(?:\bKR|关键结果).*进(?:展|度)(?:情况|如何|怎么样)?[?。!]*$/i.test(q)
+  );
 }
 
 export function asksSelf(q: string) {
