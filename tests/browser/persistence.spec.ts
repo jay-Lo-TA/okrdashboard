@@ -33,6 +33,10 @@ async function setup(
   await page.route("**/api/admin/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith("/session")) return route.continue();
+    if (path.endsWith("/source-sharing"))
+      return route.fulfill({
+        json: { revision: 0, current: null, designated: null, shared: false },
+      });
     if (path.endsWith("/data-source/test"))
       return route.fulfill({
         json: {

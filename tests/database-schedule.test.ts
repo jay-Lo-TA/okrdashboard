@@ -220,6 +220,12 @@ test("D07 · 每日任务使用独立队列时点和已核对的飞书四表", a
       const drift = await worker(date, "drift");
       assert.match(drift.job.error, /来源/);
       assert.ok(!drift.calls.some((path) => path.includes("/bitable/")));
+      const sharing = () =>
+        query(
+          "SELECT snapshot_id,share_check->>'status' AS verification FROM app_state",
+        );
+      const changed = [{ ...graph[0], verification: "changed" }];
+      assert.deepEqual(await sharing(), changed);
       const responses = await Promise.all([retry(id), retry(id)]);
       assert.deepEqual(responses.map((r) => r.status).sort(), [202, 409]);
       const offline = await worker(date, "offline");
@@ -247,6 +253,7 @@ test("D07 · 每日任务使用独立队列时点和已核对的飞书四表", a
       const { job } = await worker(date);
       assert.equal(job.status, "succeeded");
       assert.equal(job.input.configId, configId);
+      assert.deepEqual(await sharing(), changed);
       assert.equal((await retry(job.id)).status, 409);
       assert.equal((await retry(id)).status, 409);
       assert.equal(

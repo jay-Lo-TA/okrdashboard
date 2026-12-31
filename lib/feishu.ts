@@ -21,7 +21,7 @@ export type RecordRow = {
   created_time?: number | string | null;
   fields: Record<string, unknown>;
 };
-export function sourceKey(source: Source, base: string) {
+export function sourceKey(source: Pick<Source, "tables">, base: string) {
   const tables = roles.map((role) => source.tables[role].id);
   return "feishu:" + digest(JSON.stringify([base, ...tables]));
 }
@@ -155,7 +155,10 @@ export class Feishu {
     } while (true);
     return items;
   }
-  async resolve(url: string) {
+  async resolve(
+    url: string,
+    observeWiki?: (base: string | null) => Promise<void>,
+  ) {
     const u = new URL(url);
     if (
       !/^(?:[\w-]+\.)?feishu\.cn$/.test(u.hostname) ||
@@ -166,9 +169,16 @@ export class Feishu {
     if (!m) throw new Error("仅支持 Base 或 Wiki 链接");
     if (m[1] === "base") return m[2];
     const d = await this.request(`wiki/v2/spaces/get_node?token=${m[2]}`);
-    if (d.node?.obj_type !== "bitable" || !d.node.obj_token)
+    const type = d?.node?.obj_type,
+      base = d?.node?.obj_token;
+    if (typeof type === "string" && type && type !== "bitable") {
+      await observeWiki?.(null);
       throw new Error("Wiki 节点不是多维表格");
-    return d.node.obj_token as string;
+    }
+    if (type !== "bitable" || typeof base !== "string" || !base.trim())
+      throw new Error("无法核实 Wiki 目标");
+    await observeWiki?.(base);
+    return base;
   }
   async catalog(url: string) {
     const token = await this.resolve(url),
@@ -189,8 +199,9 @@ export class Feishu {
     source: Source,
     stage: (s: string) => Promise<void>,
     expectedSourceKey?: string,
+    observeWiki?: (base: string | null) => Promise<void>,
   ): Promise<Snapshot> {
-    const token = await this.resolve(source.url),
+    const token = await this.resolve(source.url, observeWiki),
       prefix = `bitable/v1/apps/${token}`;
     const key = sourceKey(source, token);
     if (expectedSourceKey !== undefined && key !== expectedSourceKey)
