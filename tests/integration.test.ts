@@ -858,6 +858,16 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
       ).status,
       400,
     );
+    // Keep the deliberately denied job on a historical revision. Only a
+    // capture from the latest configuration can advance the current graph.
+    const badSource = await (
+      await request(
+        "admin/data-source",
+        "POST",
+        { ...scheduledSource, appId: "denied", secret: "test-only" },
+        cookie,
+      )
+    ).json();
     const sourceSaved = await (
       await request(
         "admin/data-source",
@@ -1012,14 +1022,6 @@ test("数据库迁移、鉴权、快照保留、草稿隔离与显式发布", as
       await dispatchScheduledReport(new Date("2027-11-02T01:00:00Z")),
       null,
     );
-    const badSource = await (
-      await request(
-        "admin/data-source",
-        "POST",
-        { ...scheduledSource, appId: "denied", secret: "test-only" },
-        cookie,
-      )
-    ).json();
     const failedScheduleId = randomUUID();
     await query(
       "INSERT INTO jobs(id,kind,status,input) VALUES($1,'report','queued',$2)",

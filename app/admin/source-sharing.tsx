@@ -158,7 +158,7 @@ export function SourceSharing({
               </p>
             )}
             <p>
-              此处仅保存共享授权，首页查询接入前仍沿用原权限。保存新版配置后需重新同步并确认共享。
+              首页提问和打开共享来源时会重新核验授权。保存新版配置后需重新同步并确认共享。
             </p>
             <div className="access-actions">
               <span>

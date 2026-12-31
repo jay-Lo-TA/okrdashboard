@@ -1,4 +1,11 @@
 import {
+  sharedAnswer,
+  sameSharedWeek,
+  sharedCategories,
+  sharedEvidence,
+  openSharedEvidence,
+} from "./chat-shared";
+import {
   authorCountPeriod,
   businessQuestion,
   krOverview,
@@ -26,9 +33,13 @@ import { businessQueries } from "./query-db";
 import { z } from "zod";
 import { quickRate } from "./agent-runtime";
 import { HttpError } from "./auth";
-import { queryPublished, queryRelations } from "./chat-data";
+import {
+  queryPublished,
+  queryRelations,
+  reportMatchesGraph,
+} from "./chat-data";
 import { restrictedInput } from "./chat-review";
-import { blockedMemory } from "./chat-input";
+import { blockedMemory, safeBusinessText } from "./chat-input";
 import { asksRate, chatPeriod } from "./chat-period";
 import {
   answerAuthorCount,
@@ -52,7 +63,7 @@ const prompts = {
   node: "请提供要查询的目标或 KR 名称。",
   period: "请明确要查询的周期，例如本周、上周或起止日期。",
   unsupported:
-    "首页只支持查询当前 OKR 关系图和已发布进度日志，不能执行管理操作。",
+    "首页仅支持只读查询有权查看的 OKR 和进度日志，不能执行管理操作。",
 };
 const scope = z.strictObject({
   node: z.string().trim().min(1).optional(),
@@ -124,6 +135,7 @@ export async function currentSources(
   now = new Date(),
   pins: ReuseScope["pins"] = [],
 ) {
+  if (sources.some((s) => s.type === "shared")) return false;
   if (!sources.length && !pins.length) return true;
   return businessQueries.read(async (db) => {
     const weeks = sources.filter((s) => s.type === "week");
@@ -174,6 +186,9 @@ export async function answerQuestion(
   const result = await respond(accountId, turn, options, state);
   const ordinary = result.route === "ordinary";
   if (!ordinary) {
+    result.content = safeBusinessText(result.content);
+    for (const ref of result.sources)
+      if (ref.title) ref.title = safeBusinessText(ref.title);
     const week = result.weekContext;
     const summary =
       (week &&
@@ -234,7 +249,10 @@ async function respond(
     [accountId, conversationId, questionId],
   );
   if (!current) throw new HttpError(404, "问题不存在");
-  if (current.restricted || restrictedInput(current.content))
+  if (
+    current.restricted ||
+    (!current.scope?.shared && restrictedInput(current.content))
+  )
     throw new HttpError(403, "需重新核对风险来源");
   const question = current.content;
   const { published, reuse } = state;
@@ -276,9 +294,32 @@ async function respond(
       throw new HttpError(409, "回答来源已失效，请重新查询。");
     }
     await check(true);
-    onText?.(content);
+    onText?.(sources.length ? safeBusinessText(content) : content);
   }
   await check();
+  if (current.scope?.shared) {
+    const plan = current.scope.shared;
+    if (!quick && !(await getDefaultChatModel()))
+      throw new HttpError(503, "尚未配置默认对话模型，请联系管理员。");
+    if (asksSelf(question)) return clarify(prompts.owner);
+    required = sharedCategories(plan.view);
+    const closed = required.filter((key) => !categories[key]);
+    if (closed.length) return unavailable(notice(closed));
+    await check();
+    if (
+      plan.previousId &&
+      !(await openSharedEvidence(
+        accountId,
+        token ?? "",
+        plan.previousId,
+        reuse.rules,
+      ))
+    )
+      return unavailable("此前共享来源已失效或暂时无法核实，请重新查询。");
+    const result = await sharedAnswer(plan);
+    await check();
+    return result;
+  }
   if (quick && !categories.statistics)
     return unavailable(notice(["statistics"]));
   if (quick) {
@@ -352,6 +393,61 @@ async function respond(
         [accountId, conversationId, current.position],
       );
   const last = prior[0];
+  if (
+    last?.sources.some((s) => s.type === "shared") &&
+    weeklyFollow(question) &&
+    /上/.test(question)
+  ) {
+    const previous = last.sources.find((s) => s.type === "shared")!;
+    if (
+      last.scope?.rules !== reuse.rules ||
+      !(await sharedEvidence(accountId, conversationId, token ?? "", previous))
+    )
+      return unavailable("此前共享来源已失效或暂时无法核实，请重新查询。");
+    if (previous.filter) return unavailable("请明确上周查询的筛选范围。");
+    const mismatch =
+      "无法核实该共享来源的上周记录。独立授权的已发布周报请另行查询。";
+    if (!(await sameSharedWeek(previous))) return unavailable(mismatch);
+    async function publishedWeek(result: Answer) {
+      if (
+        !result.sources.length ||
+        !(await sameSharedWeek(previous, result.sources[0]))
+      )
+        return unavailable(mismatch);
+      if (result.weekContext)
+        result.weekContext.sharedVersion = previous.versionId;
+      result.content =
+        "上周取自同源、独立授权的已发布周报。\n" + result.content;
+      await deliver(result.content, result.sources);
+      return result;
+    }
+    if (previous.view === "summary") {
+      if (!full) return unavailable(notice(missing));
+      required = mixed;
+      await check();
+      return publishedWeek(await answerKrOverview({ kind: "latest" }, now));
+    }
+    if (previous.view === "authors") {
+      required = ["people", "statistics", "logs"];
+      const closed = required.filter((k) => !categories[k]);
+      if (closed.length) return unavailable(notice(closed));
+      await check();
+      const result = await answerAuthorCount("latest", now);
+      return publishedWeek({ ...result, required });
+    }
+    if (!full) return unavailable(notice(missing));
+    required = mixed;
+    await check();
+    const result = await answerCalendarWeeks(
+      previous.view === "rate" ? "上周填写率" : "上周进度日志原文",
+      now,
+      undefined,
+      {},
+      { people: true, details: true },
+    );
+    if (!result) return unavailable("暂无可核实的上周来源。");
+    return publishedWeek(result);
+  }
   const q = standalone ?? question.normalize("NFKC").replace(/\s/g, "");
   const business = businessQuestion(q, last?.route === "business");
   if (business && asksSelf(q)) return clarify(prompts.owner);
@@ -466,6 +562,18 @@ async function respond(
   )
     return unavailable("原统计期来源已失效，请重新查询。");
   const priorWeek = eligible ? last.week : undefined;
+  if (priorWeek?.authorCount && weeklyFollow(q) && /[本这上]/.test(q)) {
+    required = ["people", "statistics", "logs"];
+    const closed = required.filter((k) => !categories[k]);
+    if (closed.length) return unavailable(notice(closed));
+    await check();
+    const result = await answerAuthorCount(
+      /上/.test(q) ? "latest" : "current",
+      now,
+    );
+    await deliver(result.content, result.sources);
+    return { ...result, required };
+  }
   if (priorWeek && weeklyFollow(q) && krOverview(last.question)) {
     if (/上一?个?(?:周|星期)/.test(q)) return showOverview({ kind: "latest" });
     if (/[本这]个?(?:周|星期)/.test(q))
@@ -513,16 +621,34 @@ async function respond(
     } else state.skipped = true;
   }
   await check();
+  // Keep the server's original references for validation. Only aliases are
+  // needed for pronouns on the model wire, including custom transports.
+  const legacyTransport = !current.scope && transport !== fetch;
+  const aliases = new Map<string, ChatSource>();
+  const planHistory = history.map((h) => ({
+    question: h.question,
+    sources: h.sources.map((s, i) => {
+      const target = s.target;
+      if (!("id" in target)) return { type: s.type, target };
+      const id = "引用" + (i + 1);
+      aliases.set(id, s);
+      return { type: s.type, target: { type: target.type, id } };
+    }),
+  }));
+  const businessPayload = (data: unknown) =>
+    JSON.stringify(data, (_, value) =>
+      typeof value === "string" ? safeBusinessText(value) : value,
+    );
   const planText = await chat(
     model.data,
     [
       { role: "system", content: planPrompt },
       {
         role: "user",
-        content: JSON.stringify({
+        content: businessPayload({
           phase: "plan",
           today: reportPeriod("last7days", now).end,
-          history,
+          history: planHistory,
           question,
         }),
       },
@@ -538,6 +664,10 @@ async function respond(
   } catch {
     // A rejected plan cannot override an explicit weekly request.
   }
+  const cited =
+    plan && "node" in plan && plan.node ? aliases.get(plan.node) : undefined;
+  if (plan && "node" in plan && cited && "id" in cited.target)
+    plan.node = cited.target.id;
   await check();
   const rate = asksRate(q);
   const scoped = !!(
@@ -813,11 +943,44 @@ async function respond(
   const sources: ChatSource[] = [];
   const lines: string[] = [];
   let graph, report;
+  const mismatch = () =>
+    unavailable(
+      "请核对来源。当前关系图与已发布报告的来源或 KR 版本无法匹配，请分别查询。",
+    );
   if (plan.kind === "relations" || plan.includeRelations) {
     if (!node && (!owner || plan.kind !== "relations"))
       return clarify(prompts.node);
     graph = await resolve({ node, owner }, queryRelations);
     if (graph.status === "choose") return clarify(graph.content);
+    if (graph.status === "ok") {
+      const priorSources = history.at(-1)?.sources ?? [];
+      const parent =
+        cited ??
+        priorSources.find(
+          (s) =>
+            s.type === "report" &&
+            s.target.type === "kr" &&
+            s.target.id === node,
+        ) ??
+        (/它|这个|该项|上面|刚才/.test(question)
+          ? priorSources.find((s) => s.type === "report")
+          : undefined);
+      if (parent?.type === "report" || parent?.type === "week") {
+        const target = parent.target;
+        if (
+          target.type !== "kr" ||
+          graph.nodes.length !== 1 ||
+          graph.nodes[0].type !== "k" ||
+          graph.nodes[0].id !== target.id ||
+          !(await reportMatchesGraph(
+            parent.versionId,
+            graph.versionId,
+            target.id,
+          ))
+        )
+          return mismatch();
+      }
+    }
   }
   if (plan.kind !== "relations") {
     const thisWeek = /本周|这周|这个星期/.test(question);
@@ -846,6 +1009,27 @@ async function respond(
       ),
     );
     if (report.status === "choose") return clarify(report.content);
+    if (graph?.status === "ok" || cited?.type === "graph") {
+      const version =
+        graph?.status === "ok" ? graph.versionId : cited?.versionId;
+      const reportVersion =
+        report.status === "ok"
+          ? report.versionId
+          : report.status === "matching-logs"
+            ? report.source.versionId
+            : undefined;
+      const kr = graph?.status === "ok" ? graph.nodes[0] : undefined;
+      if (
+        version &&
+        reportVersion &&
+        !(await reportMatchesGraph(
+          reportVersion,
+          version,
+          kr?.type === "k" ? kr.id : node,
+        ))
+      )
+        return mismatch();
+    }
     if (report.status === "matching-logs") {
       const { covered, entries, source } = report;
       const lines = [
@@ -895,6 +1079,13 @@ async function respond(
     return unavailable("暂无已同步的 OKR 关系图。");
   if (report?.status === "no-report") return unavailable("暂无已发布报告。");
   if (graph?.status === "ok") {
+    if (/负责|部门|谁/.test(question))
+      for (const n of graph.nodes)
+        lines.push(
+          [n.title, n.owner && "负责人 " + n.owner, n.dept]
+            .filter(Boolean)
+            .join(" · "),
+        );
     lines.push("关系图同步时间：" + graph.syncedAt);
     sources.push(...graph.nodes.map((n) => ({ ...n.source, title: n.title })));
   }
@@ -906,6 +1097,10 @@ async function respond(
         `程序统计：共 ${total} 个 KR，已填 ${filled} 个，未填 ${missing} 个，涉及负责人 ${report.missingOwnerCount} 人。`,
       );
       sources.push(report.source);
+      for (const n of report.missing)
+        lines.push(
+          [n.title, n.owner && "负责人 " + n.owner].filter(Boolean).join(" · "),
+        );
       if (missing) sources.push(report.missingSource);
       if (asksRate(question)) {
         lines.push(
@@ -949,12 +1144,48 @@ async function respond(
       { role: "system", content: answerPrompt },
       {
         role: "user",
-        content: JSON.stringify({
+        content: businessPayload({
           phase: "answer",
           question: selection ? history.at(-1)?.question : question,
           memories: memories.length ? memories : undefined,
-          graph,
-          report,
+          graph:
+            graph?.status === "ok"
+              ? {
+                  nodes: graph.nodes.map((n) => ({
+                    title: n.title,
+                    ...(legacyTransport && { owner: n.owner }),
+                    status: n.status,
+                    progress: n.progress,
+                    paths: n.paths.map((path) => path.map((p) => p.title)),
+                    children: n.children.map((c) => c.title),
+                  })),
+                }
+              : undefined,
+          report:
+            report?.status === "ok"
+              ? {
+                  kind: report.kind,
+                  period: report.period,
+                  stats: "stats" in report ? report.stats : undefined,
+                  missing:
+                    "missing" in report
+                      ? report.missing?.map((n) => n.title)
+                      : undefined,
+                  entries:
+                    report.kind === "logs"
+                      ? report.entries.map((n) => ({
+                          title: n.title,
+                          summary: n.summary,
+                          signals: n.signals,
+                          reportedProgress: n.reportedProgress,
+                          logs: n.logs?.map((l) => ({
+                            date: l.date,
+                            body: l.body,
+                          })),
+                        }))
+                      : undefined,
+                }
+              : undefined,
         }),
       },
     ],

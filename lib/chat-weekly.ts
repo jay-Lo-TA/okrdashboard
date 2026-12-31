@@ -208,6 +208,13 @@ export async function answerAuthorCount(
         (counts.unverified ? "部分填报人身份无法核实，未计入人数。" : "") +
         `\n${range}按业务日期筛选非空日志，同一填报人只计一次。`,
       sources,
+      weekContext: {
+        authorCount: true,
+        view: "logs" as const,
+        count: 1,
+        cutoffDate: week.cutoffDate,
+        pinned: [pin(week)],
+      },
     };
   });
 }

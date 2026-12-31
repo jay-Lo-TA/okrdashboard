@@ -117,7 +117,13 @@ test.beforeAll(async ({ request, baseURL }) => {
   restore = await startChatModel(baseURL!, async (input, res) => {
     calls.push(input);
     const plans: Record<string, unknown> = {
-      [follow]: { kind: "relations", node: "k1" },
+      [follow]: {
+        kind: "relations",
+        node:
+          input.phase === "plan"
+            ? input.history.at(-1)?.sources[0]?.target.id
+            : undefined,
+      },
       "共享 KR 的日志和路径": {
         kind: "logs",
         node: "共享 KR",
@@ -400,9 +406,22 @@ test("两名成员和管理员在首页只读已发布日志，追问和日志�
     const [nextPlan, nextAnswer] = calls.slice(-2);
     expect(plan.history).toEqual([]);
     expect(answer.report.entries[0].logs[0].body).toBe(published);
-    expect(nextPlan.history).toMatchObject([
-      { question, sources: [{ versionId: reportId }] },
+    expect(nextPlan.history).toEqual([
+      {
+        question,
+        sources: [{ type: "report", target: { type: "kr", id: "引用1" } }],
+      },
     ]);
+    const payload = JSON.stringify([plan, answer, nextPlan, nextAnswer]);
+    for (const marker of [
+      reportId,
+      graphId,
+      "versionId",
+      "reportId",
+      "weekVersionId",
+      "ownerIds",
+    ])
+      expect(payload).not.toContain(marker);
     for (const input of [answer, nextAnswer])
       expect(input.memories).toEqual([memory]);
     const seen = JSON.stringify([

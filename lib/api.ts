@@ -1,3 +1,4 @@
+import { openSharedEvidence } from "./chat-shared";
 import { changeSourceSharing, readSourceSharing } from "./shared-source";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -403,6 +404,27 @@ export async function handle(req: Request, parts: string[]) {
       await stopChat(user.id, await req.json().catch(() => null));
       return json({ ok: true });
     }
+    if (
+      method === "GET" &&
+      parts.length === 3 &&
+      parts[0] === "chat" &&
+      parts[1] === "sources"
+    ) {
+      const user = await requireAccount(req);
+      const evidence = await openSharedEvidence(
+        user.id,
+        cookie(req),
+        z.uuid().parse(parts[2]),
+      );
+      if (!evidence) throw new HttpError(404, "共享来源已失效或不可查看");
+      return new Response(evidence, {
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
     if (parts[0] === "memories") {
       const user = await requireAccount(req);
       if (expected && expected !== user.id)
@@ -471,9 +493,13 @@ export async function handle(req: Request, parts: string[]) {
             false,
             new Date(),
             cookie(req),
+            undefined,
+            undefined,
+            async () => {
+              if ((await requireAccount(req)).id !== user.id)
+                throw new HttpError(401, "请重新登录");
+            },
           );
-          if ((await requireAccount(req)).id !== user.id)
-            throw new HttpError(401, "请重新登录");
           return json(detail);
         }
         if (method === "PATCH" || method === "DELETE") {

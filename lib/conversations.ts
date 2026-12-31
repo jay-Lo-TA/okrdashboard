@@ -1,3 +1,10 @@
+import {
+  deliveryScope,
+  matchingGrant,
+  planShared,
+  verifySharedHistory,
+  type SharedSource,
+} from "./chat-shared";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { verifyAgentSources, type AgentReference } from "./agent-evidence";
@@ -6,7 +13,12 @@ import { HttpError } from "./auth";
 import type { ReuseScope } from "./chat-history";
 import type { ChatCategories } from "./chat-policy";
 import { mixed, notice } from "./chat-access";
-import { blockedQuestion, blockedReply, privateRequest } from "./chat-input";
+import {
+  blockedQuestion,
+  blockedReply,
+  privateRequest,
+  safeBusinessText,
+} from "./chat-input";
 import { query, transaction } from "./db";
 import { businessQueries } from "./query-db";
 import { digest } from "./security";
@@ -14,6 +26,8 @@ import { querySourceReports, type WeekReference } from "./week-query";
 
 export type WeekContext = {
   count: number;
+  authorCount?: boolean;
+  sharedVersion?: string;
   cutoffDate: string;
   firstCutoff?: string;
   segments?: { from: string; to: string; count: number }[];
@@ -51,6 +65,7 @@ export type WeekSource = WeekReference & {
 };
 
 export type ChatSource =
+  | SharedSource
   | WeekSource
   | {
       type: "graph";
@@ -75,7 +90,7 @@ export type ChatMessage = {
   status: "pending" | "completed" | "failed" | "stopped";
   attempt: number;
   sources: ChatSource[];
-  expiredSource?: "week" | "report";
+  expiredSource?: "week" | "report" | "shared";
   noMemory?: boolean;
   agent?: RiskDisplay;
 };
@@ -111,6 +126,7 @@ export async function getConversation(
   token = "",
   answerId?: string,
   categories?: ChatCategories,
+  reauthorize?: () => Promise<void>,
 ) {
   const [conversation] = await query<
     Conversation & {
@@ -139,21 +155,39 @@ export async function getConversation(
     [accountId, id, includeWeekContext, answerId],
   );
   if (!conversation) throw new HttpError(404, "会话不存在");
-  // Risk turns recheck their full pinned evidence below.
-  await checkSources(
-    conversation.messages.filter((m) => !m.riskRefs),
-    now,
-    !!answerId,
-  );
+  // Keep the original dependencies until final delivery. Risk turns
+  // recheck their own pinned evidence separately.
+  const ordinary = conversation.messages.filter((m) => !m.riskRefs);
   const reader = {
     kind: "home" as const,
     accountId,
     conversationId: id,
     token,
   };
+  const sharedRows = new Map<ChatMessage, SharedSource>();
   const verified = new Map<string, boolean>();
   for (const [index, answer] of conversation.messages.entries()) {
-    delete answer.dependencies;
+    if (answer.role === "assistant" && answer.sources.length) {
+      answer.content = safeBusinessText(answer.content);
+      for (const ref of answer.sources)
+        if (ref.title) ref.title = safeBusinessText(ref.title);
+    }
+    const shared = answer.sources.find((s) => s.type === "shared");
+    if (shared) {
+      answer.noMemory = true;
+      if (
+        token &&
+        (await verifySharedHistory(
+          accountId,
+          id,
+          token,
+          shared,
+          answer.content,
+        ).catch(() => false))
+      )
+        sharedRows.set(answer, shared);
+      else expireShared(answer);
+    }
     if (answer.noMemory) conversation.messages[index - 1].noMemory = true;
     const refs = answer.riskRefs;
     if (!refs) continue;
@@ -190,7 +224,16 @@ export async function getConversation(
       delete answer.agent;
     }
   }
+  await reauthorize?.();
+  await checkSources(ordinary, now, !!answerId, sharedRows, reader);
+  for (const message of conversation.messages) delete message.dependencies;
   return conversation;
+}
+
+function expireShared(answer: ChatMessage) {
+  answer.sources = [];
+  answer.expiredSource = "shared";
+  answer.content = "这条回答的共享来源已失效或暂时无法核实，请重新查询。";
 }
 
 export function expiredReportSource(
@@ -198,7 +241,7 @@ export function expiredReportSource(
   visible: Awaited<ReturnType<typeof querySourceReports>>,
 ) {
   return sources.find((s) => {
-    if (s.type === "graph") return false;
+    if (s.type === "graph" || s.type === "shared") return false;
     const report = visible.get(s.versionId);
     const week = report?.week;
     if (s.type === "report") {
@@ -229,22 +272,44 @@ async function checkSources(
   messages: (ChatMessage & { dependencies?: ChatSource[] })[],
   now: Date,
   replay: boolean,
+  sharedRows: Map<ChatMessage, SharedSource>,
+  reader: { accountId: string; conversationId: string; token: string },
 ) {
   const reports = new Set<string>();
   for (const { sources, dependencies = [] } of messages)
     for (const source of [...sources, ...dependencies])
-      if (source.type !== "graph") reports.add(source.versionId);
-  if (!reports.size) return;
-  const visible = replay
-    ? await businessQueries.read((c) =>
-        querySourceReports(c, [...reports], now),
-      )
-    : await transaction(async (c) => {
-        await c.query(
-          "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
-        );
-        return querySourceReports(c, [...reports], now);
-      });
+      if (source.type !== "graph" && source.type !== "shared")
+        reports.add(source.versionId);
+  if (!reports.size && !sharedRows.size) return;
+  // Re-read all release pins once, after potentially slow per-message work.
+  // A full history uses one final snapshot for releases and sharing.
+  const ids = [...reports];
+  const replayReports =
+    replay && ids.length
+      ? await businessQueries.read((db) => querySourceReports(db, ids, now))
+      : undefined;
+  const visible =
+    replayReports && !sharedRows.size
+      ? replayReports
+      : await transaction(async (c) => {
+          await c.query(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
+          );
+          const result =
+            replayReports ??
+            (ids.length ? await querySourceReports(c, ids, now) : new Map());
+          if (sharedRows.size) {
+            const allowed = await deliveryScope(
+              c,
+              reader.accountId,
+              reader.conversationId,
+              reader.token,
+            ).catch(() => null);
+            for (const [answer, source] of sharedRows)
+              if (!allowed?.(source)) expireShared(answer);
+          }
+          return result;
+        });
   for (const message of messages) {
     const expired = expiredReportSource(
       [...message.sources, ...(message.dependencies ?? [])],
@@ -349,6 +414,7 @@ export async function startQuestion(
       )
         return {
           ...prior,
+          shared: prior.priorScope?.shared,
           started: false,
           blocked: !!prior.fingerprint && prior.status === "completed",
           risk: prior.fingerprint ? null : prior.risk,
@@ -431,6 +497,7 @@ export async function startQuestion(
       await c.query(touchConversation, [accountId, prior.conversationId]);
       return {
         ...prior,
+        shared: prior.priorScope?.shared,
         started: true,
         blocked,
         savedReply: blocked ? blockedReply : null,
@@ -452,13 +519,18 @@ export async function startQuestion(
           [id, accountId],
         )
       ).rows[0];
-    const risk = blocked
-      ? undefined
-      : riskPlan(
-          { kind: "home", accountId, conversationId: id },
-          content,
-          previous ? previous.context : undefined,
-        );
+    const shared =
+      deferReview && !blocked && !previous
+        ? await planShared(c, accountId, id, content)
+        : undefined;
+    const risk =
+      blocked || shared
+        ? undefined
+        : riskPlan(
+            { kind: "home", accountId, conversationId: id },
+            content,
+            previous ? previous.context : undefined,
+          );
     const withheld = blocked || (deferReview && !risk);
     const stored = blocked ? blockedQuestion : withheld ? "" : content;
     if (conversationId) await c.query(touchConversation, [accountId, id]);
@@ -502,6 +574,7 @@ export async function startQuestion(
         [answerId, risk],
       );
     return {
+      shared,
       risk,
       conversationId: id,
       questionId,
@@ -552,7 +625,10 @@ export async function acceptQuestion(
       AND (SELECT id FROM chat_messages WHERE conversation_id=$1 ORDER BY position LIMIT 1)=$3`,
       [
         conversationId,
-        scope.sources.length || scope.pins.length || scope.unknown
+        scope.shared ||
+        scope.sources.length ||
+        scope.pins.length ||
+        scope.unknown
           ? "引用对话"
           : Array.from(content).slice(0, 30).join(""),
         questionId,
@@ -585,6 +661,18 @@ export async function finishAnswer(
     if (!(await c.query(lockConversation, owner)).rowCount) return false;
     if (result.status === "completed" && result.blocked && signal?.aborted)
       result = { status: "stopped" };
+    const shared =
+      result.status === "completed" &&
+      result.sources?.find((s) => s.type === "shared");
+    let invalid = false;
+    if (shared) {
+      await c.query("SELECT pg_advisory_xact_lock(726452)");
+      await c.query("SELECT id FROM app_state WHERE id=1 FOR SHARE");
+      if (signal?.aborted || !(await matchingGrant(c, shared))) {
+        invalid = true;
+        result = { status: "stopped" };
+      }
+    }
     const sources = result.status === "completed" ? (result.sources ?? []) : [];
     const blocked = result.status === "completed" ? result.blocked : undefined;
     const updated = await c.query(
@@ -620,6 +708,6 @@ export async function finishAnswer(
         [answerId, result.context, result.agent ?? null],
       );
     await c.query(touchConversation, owner);
-    return true;
+    return !invalid;
   });
 }

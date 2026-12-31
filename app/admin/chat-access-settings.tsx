@@ -31,7 +31,7 @@ const options = {
   analysis: ["已发布报告分析", "已发布的 AI 摘要、风险分析与会议重点"],
   progress: [
     "未发布当期进度",
-    "仅限已有授权的管理员在受限风险分析中核对当期进度，不含其他草稿。普通聊天和成员不可用。",
+    "当期风险预览仅限已有授权的管理员使用，不含其他草稿。全员共享来源中的同步日志另按共享授权和数据类别核验。",
   ],
 } satisfies Record<Category, [string, string]>;
 const keys = Object.keys(options) as Category[];
@@ -545,7 +545,7 @@ export function ChatAccessSettings({
     <>
       <p>
         全员使用同一套设置，仅能收窄 AI
-        可用范围。开放后仍受个人原有业务权限和查询场景限制，高敏数据始终隔离。
+        可用范围。开放后仍受原有业务权限或已确认的来源共享授权及查询场景限制，高敏数据始终隔离。
       </p>
       <div className="panel">
         <div className="access-title">
