@@ -46,7 +46,12 @@ function Icon({ name }: { name: keyof typeof paths }) {
 type Message = ChatMessage & { error?: string; depth?: "quick" | "deep" };
 type Conversation = { id: string; title: string };
 
-function sourceLink(source: ChatSource, compact: boolean) {
+function sourceLink(source: ChatSource, compact: boolean, answerId: string) {
+  if (source.type === "shared")
+    return {
+      href: "/api/chat/sources/" + answerId,
+      label: source.title + " · " + beijingTime(source.syncedAt, "second"),
+    };
   if (source.type === "week") {
     const report = source.section === "weekly";
     const name = {
@@ -127,7 +132,7 @@ function sourceLinks(
         : { href: "/dashboard?view=report", label: "查看当前报告" },
     ];
   const links = message.sources.map((source) =>
-    sourceLink(source, !!message.agent),
+    sourceLink(source, !!message.agent, message.id),
   );
   return [...new Map(links.map((link) => [link.href, link])).values()];
 }

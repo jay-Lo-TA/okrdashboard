@@ -83,6 +83,30 @@ export async function readCurrentGraph(db: BusinessClient) {
   return graph ? { graph, versionId } : undefined;
 }
 
+// A report reference may be followed into the current graph only after
+// proving its publication, snapshot lineage and (when selected) KR.
+export function reportMatchesGraph(
+  reportId: string,
+  graphId: string,
+  krId?: string,
+) {
+  return businessQueries.read(async (db) => {
+    const result = await db.query(
+      `SELECT 1 FROM published_reports r
+      JOIN app_state a ON a.id=1 AND a.snapshot_id=$2
+      WHERE r.id=$1 AND (r.snapshot_id=a.snapshot_id OR EXISTS (
+        SELECT FROM okr_snapshots g JOIN okr_snapshots p USING(source_key)
+        WHERE g.snapshot_id=a.snapshot_id AND p.snapshot_id=r.snapshot_id
+        AND g.source_scope='all_records' AND p.source_scope='all_records'
+        AND g.source_key LIKE 'feishu:%'))
+      AND ($3::text IS NULL OR EXISTS (SELECT FROM report_page_krs k WHERE k.report_id=r.id
+        AND k.kr_id=$3 AND k.node->>'id'=$3 AND k.node->>'type'='k'))`,
+      [reportId, graphId, krId ?? null],
+    );
+    return result.rows.length === 1;
+  });
+}
+
 export async function queryRelations(input: z.input<typeof relations>) {
   const filter = relations.parse(input);
   const result = await businessQueries.read(readCurrentGraph);

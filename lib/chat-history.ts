@@ -1,3 +1,4 @@
+import type { SharedPlan } from "./chat-shared";
 import type { RiskDisplay } from "./agent-risk";
 import { HttpError } from "./auth";
 import { requestParts, styleInstruction } from "./chat-intent";
@@ -18,6 +19,7 @@ export type ReuseScope = {
   pins: WeekReference[];
   preferences: Record<string, string>;
   unknown?: boolean;
+  shared?: SharedPlan;
 };
 
 export function scopeFor(policy: Policy): ReuseScope {
@@ -38,6 +40,8 @@ export function permitted(
 ) {
   return (
     !!scope &&
+    !scope.shared &&
+    !scope.sources.some((s) => s.type === "shared") &&
     !scope.unknown &&
     scope.rules === scopeFor(policy).rules &&
     scope.required.every((key) => policy.categories[key]) &&
@@ -113,7 +117,7 @@ async function expiredScopes(scopes: (ReuseScope | null)[]) {
   const ids = new Set<string>();
   for (const scope of scopes) {
     for (const s of scope?.sources ?? [])
-      if (s.type !== "graph") ids.add(s.versionId);
+      if (s.type !== "graph" && s.type !== "shared") ids.add(s.versionId);
     for (const p of scope?.pins ?? []) ids.add(p.reportId);
   }
   const visible = ids.size
@@ -268,6 +272,13 @@ export async function quotationScope(
   const { material } = requestParts(content);
   if (material) {
     for (const r of await originals(accountId, material, scope.rules)) {
+      if (r.questionScope?.shared && normalize(r.prompt) === normalize(content))
+        continue;
+      if (
+        r.scope?.sources.some((s) => s.type === "shared") ||
+        r.questionScope?.shared
+      )
+        return "请直接查询共享来源，无法转述该历史内容。";
       if (r.risk || r.blocked) return "无法引用受限对话的内容，请另行提问。";
       inherit(scope, r.fromQuestion ? r.questionScope : r.scope);
       if (!r.scope && r.sources.length)
@@ -333,7 +344,13 @@ export async function memoryScope(
   const copied = fragments(content);
   const matches = await originals(accountId, content, undefined, messageId);
   for (const r of matches) {
-    if (r.risk || r.blocked || r.pending)
+    if (
+      r.risk ||
+      r.blocked ||
+      r.pending ||
+      r.questionScope?.shared ||
+      r.scope?.sources.some((s) => s.type === "shared")
+    )
       throw new HttpError(403, "该消息不能保存为记忆");
     const fromPrompt = r.fromQuestion && !copied(r.answer);
     inherit(scope, fromPrompt ? r.questionScope : r.scope, editId);

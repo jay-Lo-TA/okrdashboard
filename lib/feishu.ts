@@ -391,7 +391,7 @@ function progress(v: unknown, unit: string) {
   return `${unit === "ratio" ? Math.round(n * 10000) / 100 : n}%`;
 }
 export function normalize(
-  source: Source | { url: string; tables?: never },
+  source: Pick<Source, "url" | "tables"> | { url: string; tables?: never },
   raw: Record<string, RecordRow[]>,
   versions: Record<string, number>,
   catalog?: Source["catalog"],

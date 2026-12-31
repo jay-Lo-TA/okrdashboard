@@ -64,6 +64,14 @@ BEGIN
     to_regclass('query_api.okr_week_krs') IS NULL OR
     (SELECT relowner FROM pg_class WHERE oid=to_regclass('public.query_due'))<>migrator)
   THEN RAISE EXCEPTION 'Unexpected roster view'; END IF;
+  IF to_regclass('public.query_shared') IS NOT NULL AND (
+    to_regclass('query_api.shared_snapshot') IS NULL OR
+    (SELECT relowner FROM pg_class WHERE oid=to_regclass('public.query_shared'))<>migrator)
+  THEN RAISE EXCEPTION 'Unexpected shared view'; END IF;
+  IF to_regclass('public.query_shared_cells') IS NOT NULL AND (
+    to_regclass('query_api.shared_snapshot') IS NULL OR
+    (SELECT relowner FROM pg_class WHERE oid=to_regclass('public.query_shared_cells'))<>migrator)
+  THEN RAISE EXCEPTION 'Unexpected shared cells view'; END IF;
   EXECUTE format('SET LOCAL ROLE %s',migrator);
 END $$;
 
@@ -87,7 +95,121 @@ CREATE OR REPLACE VIEW public.query_due WITH (security_barrier) AS
 SELECT version_id,kr_id,due_snapshot_id FROM public.okr_week_krs d WHERE EXISTS (
   SELECT FROM public.week_releases w WHERE w.week_version_id=d.version_id
     AND w.period_end<=statement_timestamp() AND w.published_at<=statement_timestamp());
+-- The migration owner checks the opt-in without granting either query role
+-- access to configuration, draft, grant or verification columns.
+CREATE OR REPLACE VIEW public.query_shared WITH (security_barrier) AS
+SELECT a.snapshot_id,a.share_revision,o.source_key,o.observed_at,
+  c.data#>>'{tables,logs,progressUnit}' AS log_unit,
+  -- Remove credentials before projection, including credentials embedded
+  -- in prose. Keep ordinary links and other text in the same field.
+  '(https?://[^[:space:]/；]*@[^[:space:]；]+|https?://[^[:space:]；]*[?&#][^[:space:]；]*(signature|sig|credential|token|secret|password|api[_-]?key|auth|policy)=[^[:space:]；]*|(authorization|cookie|password|token|secret|api[_-]?key|signature|凭证|密钥|密码)[[:space:]]*[:=：][^；\n\r]*|bearer[[:space:]]+[^[:space:]；]+)'::text AS sensitive,
+  c.data#>>'{tables,objectives,progressUnit}' AS objective_unit,
+  c.data#>>'{tables,keyResults,progressUnit}' AS kr_unit
+FROM public.app_state a JOIN public.snapshots s ON s.id=a.snapshot_id
+JOIN public.okr_snapshots o USING(snapshot_id)
+JOIN public.configurations c ON c.id=s.source_config_id AND c.kind='source'
+WHERE a.id=1 AND a.share_check IS NULL AND o.source_scope='all_records'
+  AND NOT s.data ? 'sharedProjectionInvalid'
+  AND o.read_started_at<=o.observed_at AND o.observed_at<=statement_timestamp()
+  AND s.data->>'source'=o.source_url AND o.source_url=c.data->>'url'
+  AND s.data->>'sourceKey'=o.source_key AND o.source_key ~ '^feishu:[a-f0-9]{64}$'
+  AND a.shared_source->>'sourceKey'=o.source_key
+  AND a.shared_source->>'configId'=c.id::text AND a.shared_source->'version'=to_jsonb(c.version)
+  -- Compact JSONB in its database key order, preserving spaces in strings.
+  AND a.shared_source->>'mapping'=encode(sha256(convert_to(regexp_replace(
+    jsonb_build_array(c.data->'url',c.data->'appId',c.data->'tables')::text,
+    '("(?:[^"\\]|\\.)*")|([,:]) ', '\1\2','g'),'UTF8')),'hex')
+  AND NOT EXISTS (SELECT FROM public.configurations WHERE kind='source' AND version>c.version)
+  AND NOT EXISTS (SELECT FROM public.snapshots WHERE source_config_id=c.id AND id<>s.id AND created_at>=s.created_at);
+-- Replay the mapped cells of just the authorised capture. This private
+-- view also covers captures predating the writer's consistency check.
+CREATE OR REPLACE VIEW public.query_shared_cells WITH (security_barrier) AS
+WITH RECURSIVE capture AS MATERIALIZED (
+  SELECT b.snapshot_id,s.data->'raw' AS raw,s.data#>'{catalog,tables}' AS catalog,c.data->'tables' AS bindings
+  FROM public.query_shared b JOIN public.snapshots s ON s.id=b.snapshot_id
+  JOIN public.configurations c ON c.id=s.source_config_id
+), fields AS MATERIALIZED (
+  SELECT t->>'table_id' AS table_id,f->>'field_id' AS field_id,f->>'type' AS kind,f#>'{property,options}' AS options
+  FROM capture CROSS JOIN LATERAL jsonb_array_elements(catalog) t
+  CROSS JOIN LATERAL jsonb_array_elements(t->'fields') f
+), options AS MATERIALIZED (
+  SELECT table_id,field_id,o->>'id' AS id,o->>'name' AS name
+  FROM fields CROSS JOIN LATERAL jsonb_array_elements(nullif(options,'null')) o
+), records AS MATERIALIZED (
+  SELECT snapshot_id,role_name,item->>'record_id' AS record_id,item->'fields' AS cells
+  FROM capture CROSS JOIN (VALUES ('objectives'),('keyResults'),('people'),('logs')) roles(role_name)
+  CROSS JOIN LATERAL jsonb_array_elements(raw->role_name) item
+), parts AS (
+  -- Mirror Feishu text/refs: keep array order at every nesting level,
+  -- including rich text, formula users and wrapped linked-record arrays.
+  SELECT role_name,record_id,k,is_ref,ARRAY[]::bigint[] AS path,val
+  FROM records CROSS JOIN LATERAL jsonb_each(cells) f(k,val)
+  CROSS JOIN (VALUES (true),(false)) mode(is_ref)
+  WHERE CASE WHEN is_ref THEN k IN ('parentIds','krIds','objectiveIds','parentResultIds','author','owner','assistants')
+    ELSE k IN ('name','dept','status','title','description','measure','dataSource','progress','owner','assistants',
+      'body','author','reportedProgress') END
+  UNION ALL
+  SELECT role_name,record_id,k,is_ref,path||seq,child
+  FROM parts CROSS JOIN LATERAL jsonb_array_elements(CASE
+    WHEN jsonb_typeof(val)='array' THEN val
+    WHEN is_ref THEN jsonb_build_array(coalesce(
+      CASE WHEN cardinality(path)>0 THEN coalesce(val->'record_id',val->'id') END,
+      nullif(val->'link_record_ids','null'),nullif(val->'record_ids','null'),val->'value'))
+    ELSE jsonb_build_array(coalesce(nullif(val->'text','null'),nullif(val->'name','null'),
+      nullif(val->'value','null'),val->'users')) END) WITH ORDINALITY AS items(child,seq)
+  WHERE jsonb_typeof(val) IN ('object','array')
+), flat AS (
+  SELECT role_name,record_id,k,
+    string_agg(val#>>'{}','；' ORDER BY path) FILTER (WHERE NOT is_ref) AS display,
+    jsonb_agg(val ORDER BY path) FILTER (WHERE is_ref AND jsonb_typeof(val)='string') AS ids
+  FROM parts WHERE jsonb_typeof(val) IN ('string','number','boolean') AND val#>>'{}'<>''
+  GROUP BY role_name,record_id,k
+), labels AS (
+  -- The field's own option wins. Lookup/formula fields alone may use a
+  -- unique name elsewhere in this capture's catalog, never the live catalog.
+  SELECT m.*,CASE WHEN f.kind IN ('3','4','19','20') AND display LIKE '%opt%' THEN (
+    SELECT CASE WHEN bool_and(label IS NOT NULL) THEN string_agg(label,'' ORDER BY seq) END
+    FROM regexp_matches(display,'([a-zA-Z0-9_]+|[^a-zA-Z0-9_]+)','g') WITH ORDINALITY AS tokens(token,seq)
+    CROSS JOIN LATERAL (SELECT CASE WHEN token[1] ~ '^opt(?=[a-zA-Z0-9]*[A-Z0-9])[a-zA-Z0-9]{6,}$'
+      THEN coalesce((SELECT min(name) FROM options o WHERE o.id=token[1] AND o.table_id=f.table_id AND o.field_id=f.field_id
+        HAVING count(DISTINCT name)=1),
+        CASE WHEN f.kind IN ('19','20') THEN (SELECT min(name) FROM options WHERE id=token[1] HAVING count(DISTINCT name)=1) END)
+      ELSE token[1] END AS label) l
+  ) ELSE display END AS resolved
+  FROM flat m CROSS JOIN capture c LEFT JOIN fields f ON m.k IN ('dept','status')
+    AND m.role_name IN ('objectives','keyResults') AND f.table_id=c.bindings->m.role_name->>'id'
+    AND f.field_id=c.bindings->m.role_name->'fields'->m.k->>'id'
+), proof AS MATERIALIZED (
+  SELECT r.snapshot_id,r.role_name,r.record_id,
+    jsonb_object_agg(k,CASE WHEN k='dept' AND r.role_name IN ('objectives','keyResults') THEN array_to_string(ARRAY(
+      SELECT word FROM unnest(string_to_array(resolved,'；')) WITH ORDINALITY AS words(word,seq)
+      GROUP BY word ORDER BY min(seq)),'；') ELSE resolved END) FILTER (WHERE k IS NOT NULL) AS cells,
+    jsonb_object_agg(k,ids) FILTER (WHERE ids IS NOT NULL) AS refs
+  FROM records r LEFT JOIN labels USING(role_name,record_id)
+  GROUP BY r.snapshot_id,r.role_name,r.record_id
+  HAVING bool_and(display IS NULL OR resolved IS NOT NULL)
+), expected AS (
+  -- O→KR can be stated on either side. Also include O→O and KR→KR.
+  SELECT DISTINCT CASE WHEN k='krIds' THEN record_id ELSE linked END AS parent_id,
+    CASE WHEN k='krIds' THEN linked ELSE record_id END AS child_id,
+    CASE WHEN k='parentResultIds' THEN 'k' ELSE 'o' END AS parent_kind,
+    CASE WHEN k='parentIds' THEN 'o' ELSE 'k' END AS child_kind
+  FROM proof CROSS JOIN LATERAL jsonb_each(refs) e(k,ids)
+  CROSS JOIN LATERAL jsonb_array_elements_text(ids) linked
+  WHERE role_name='objectives' AND k IN ('parentIds','krIds')
+     OR role_name='keyResults' AND k IN ('objectiveIds','parentResultIds')
+), actual AS (
+  SELECT parent_id,child_id,parent_kind,child_kind FROM public.okr_edges JOIN capture USING(snapshot_id)
+)
+SELECT snapshot_id,role_name,record_id,cells,refs FROM proof
+WHERE NOT EXISTS ((TABLE expected EXCEPT TABLE actual) UNION ALL (TABLE actual EXCEPT TABLE expected));
 RESET ROLE;
+REVOKE ALL ON public.query_shared_cells FROM PUBLIC;
+GRANT SELECT (snapshot_id,role_name,record_id,cells,refs) ON public.query_shared_cells TO okr_query_owner;
+REVOKE ALL ON public.query_shared FROM PUBLIC;
+GRANT SELECT (snapshot_id,share_revision,source_key,observed_at,log_unit,sensitive,objective_unit,kr_unit) ON public.query_shared TO okr_query_owner;
+GRANT SELECT (snapshot_id,record_id,name,dept,source_key,position) ON public.okr_people TO okr_query_owner;
+GRANT SELECT (source_key) ON public.okr_nodes TO okr_query_owner;
 REVOKE ALL ON public.query_due FROM PUBLIC;
 GRANT SELECT (version_id,kr_id,due_snapshot_id) ON public.query_due TO okr_query_owner;
 
@@ -434,7 +556,18 @@ WHERE EXISTS (SELECT FROM query_api.okr_logs l WHERE (l.snapshot_id,l.record_id)
 
 CREATE OR REPLACE VIEW query_api.okr_snapshots WITH (security_barrier) AS
 SELECT snapshot_id,source_key,source_scope,observed_at,read_started_at,NULL::text AS source_url FROM public.okr_snapshots
-WHERE snapshot_id IN (SELECT snapshot_id FROM query_api.active UNION ALL SELECT snapshot_id FROM query_api.okr_week_supplements);
+WHERE snapshot_id IN (SELECT snapshot_id FROM query_api.active UNION ALL SELECT snapshot_id FROM query_api.okr_week_supplements)
+-- Permit identity comparison only for an independently released snapshot
+-- of the active source. Do not expose historic URLs or capture times.
+UNION ALL
+SELECT o.snapshot_id,o.source_key,o.source_scope,NULL,NULL,NULL
+FROM public.okr_snapshots o JOIN query_api.active a USING(source_key)
+JOIN public.snapshots s ON s.id=o.snapshot_id
+WHERE o.source_scope='all_records' AND o.observed_at<=statement_timestamp()
+  AND o.source_key=s.data->>'sourceKey' AND o.snapshot_id<>a.snapshot_id
+  AND NOT EXISTS (SELECT FROM query_api.okr_week_supplements u WHERE u.snapshot_id=o.snapshot_id)
+  AND EXISTS (SELECT FROM public.reports r JOIN query_api.published p ON p.report_id=r.id
+    WHERE r.snapshot_id=o.snapshot_id);
 
 CREATE OR REPLACE VIEW query_api.okr_nodes WITH (security_barrier) AS
 SELECT snapshot_id,record_id,kind,title,owner,dept,status,progress,position,''::text AS period,
@@ -504,6 +637,109 @@ SELECT report_id,published_at AS created_at,true AS reviewer_id FROM query_api.p
 CREATE OR REPLACE VIEW query_api.legacy_report_releases WITH (security_barrier) AS
 SELECT report_id,published_at FROM query_api.published WHERE week_version_id IS NULL;
 
+-- Independent of the risk preview and report release projections. A report,
+-- even one pointing at this snapshot, cannot supply text or totals here.
+CREATE OR REPLACE VIEW query_api.shared_snapshot WITH (security_barrier) AS
+SELECT b.snapshot_id,b.share_revision,b.source_key,b.observed_at,
+  jsonb_array_length(s.data#>'{raw,logs}') AS log_count,
+  jsonb_array_length(s.data#>'{raw,keyResults}')+jsonb_array_length(s.data#>'{raw,objectives}') AS node_count,
+  jsonb_array_length(s.data#>'{raw,people}') AS people_count
+FROM public.query_shared b JOIN public.snapshots s ON s.id=b.snapshot_id
+WHERE jsonb_array_length(s.data->'logs')=jsonb_array_length(s.data#>'{raw,logs}');
+
+CREATE OR REPLACE VIEW query_api.shared_people WITH (security_barrier) AS
+SELECT p.snapshot_id,p.record_id,regexp_replace(p.name,b.sensitive,'[已隐藏]','gi') AS name,
+  regexp_replace(p.dept,b.sensitive,'[已隐藏]','gi') AS dept
+FROM public.query_shared b JOIN public.okr_people p USING(snapshot_id,source_key)
+JOIN public.snapshots s ON s.id=b.snapshot_id
+JOIN public.query_shared_cells pc ON pc.snapshot_id=p.snapshot_id AND pc.record_id=p.record_id AND pc.role_name='people'
+CROSS JOIN LATERAL (SELECT s.data->'raw'->'people'->p.position AS raw) r
+WHERE raw->>'record_id'=p.record_id
+  AND p.name=coalesce(cells->>'name','') AND p.dept=coalesce(cells->>'dept','');
+
+CREATE OR REPLACE VIEW query_api.shared_nodes WITH (security_barrier) AS
+SELECT n.snapshot_id,n.record_id,n.position,n.kind,
+  regexp_replace(n.title,b.sensitive,'[已隐藏]','gi') AS title,
+  regexp_replace(n.status,b.sensitive,'[已隐藏]','gi') AS status,
+  regexp_replace(n.progress,b.sensitive,'[已隐藏]','gi') AS progress,
+  regexp_replace(n.owner,b.sensitive,'[已隐藏]','gi') AS owner,
+  regexp_replace(n.dept,b.sensitive,'[已隐藏]','gi') AS dept,
+  regexp_replace(n.assistants,b.sensitive,'[已隐藏]','gi') AS assistants,
+  regexp_replace(n.description,b.sensitive,'[已隐藏]','gi') AS description,
+  regexp_replace(n.measure,b.sensitive,'[已隐藏]','gi') AS measure,
+  regexp_replace(n.data_source,b.sensitive,'[已隐藏]','gi') AS data_source
+FROM public.query_shared b JOIN public.okr_nodes n USING(snapshot_id,source_key)
+JOIN public.snapshots s ON s.id=b.snapshot_id
+CROSS JOIN LATERAL (SELECT s.data->'graph'->'nodes'->n.record_id AS node) x
+CROSS JOIN LATERAL (SELECT CASE WHEN n.kind='o' THEN (s.data#>'{raw,objectives}')->n.position
+  ELSE (s.data#>'{raw,keyResults}')->(n.position-jsonb_array_length(s.data#>'{raw,objectives}')) END AS raw) r
+JOIN public.query_shared_cells pc ON pc.snapshot_id=n.snapshot_id AND pc.record_id=n.record_id
+  AND pc.role_name=CASE n.kind WHEN 'o' THEN 'objectives' ELSE 'keyResults' END
+CROSS JOIN LATERAL (SELECT CASE n.kind WHEN 'o' THEN b.objective_unit ELSE b.kr_unit END AS unit,
+  coalesce(cells->>'progress','') AS progress_text) fmt
+WHERE raw->>'record_id'=n.record_id
+  AND coalesce(cells->>'status','')=n.status
+  AND coalesce(cells->>'dept','')=n.dept
+  AND n.progress=CASE WHEN fmt.unit='text' OR progress_text='' OR position('%' in progress_text)>0 THEN progress_text
+    WHEN progress_text ~ '^[0-9]+([.][0-9]+)?$' THEN
+      (CASE WHEN fmt.unit='ratio' THEN round(progress_text::numeric*10000)/100 ELSE progress_text::numeric END)::float8::text||'%' END
+  AND NOT EXISTS (SELECT FROM (VALUES ('owner',n.owner),('assistants',n.assistants)) roles(field,display)
+    WHERE display<>coalesce((SELECT string_agg(nullif(p.name,''),'；' ORDER BY ref.seq)
+      FROM jsonb_array_elements_text(pc.refs->field) WITH ORDINALITY ref(item,seq)
+      JOIN public.okr_people p ON p.snapshot_id=n.snapshot_id AND p.record_id=item),cells->>field,''))
+  AND coalesce(cells->>'title',CASE WHEN n.kind='o' THEN '未填写目标' ELSE '未填写关键结果' END)=n.title
+  AND coalesce(cells->>'description','')=n.description AND coalesce(cells->>'measure','')=n.measure
+  AND coalesce(cells->>'dataSource','')=n.data_source
+  AND node @> jsonb_build_object('id',n.record_id,'type',n.kind,'title',n.title,'owner',n.owner,
+  'dept',n.dept,'status',n.status,'progress',n.progress)
+  AND node->'children'=to_jsonb(ARRAY(SELECT child_id FROM public.okr_edges e
+    WHERE e.snapshot_id=n.snapshot_id AND e.parent_id=n.record_id ORDER BY child_position))
+  AND coalesce(node->>'description','')=n.description AND coalesce(node->>'measure','')=n.measure
+  AND coalesce(node->>'assistants','')=n.assistants AND coalesce(node->>'dataSource','')=n.data_source;
+
+CREATE OR REPLACE VIEW query_api.shared_logs WITH (security_barrier) AS
+SELECT b.snapshot_id,l.record_id,l.position,
+  regexp_replace(l.body,b.sensitive,'[已隐藏]','gi') AS body,
+  regexp_replace(l.author,b.sensitive,'[已隐藏]','gi') AS author,l.reported_progress,
+  CASE WHEN l.business_date_raw ~ '^[0-9]{12,13}$' THEN l.business_date_raw::bigint END AS business_ms,
+  links AS kr_ids,ARRAY(SELECT a.person_id FROM public.okr_log_authors a
+    WHERE a.snapshot_id=l.snapshot_id AND a.log_id=l.record_id ORDER BY a.person_id) AS authors,
+  ARRAY(SELECT regexp_replace(coalesce(label||' ','')||coalesce(href,''),b.sensitive,'[已隐藏]','gi')
+    FROM (VALUES ('body'),('attachments'),('links')) AS f(field)
+    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(raw->'fields'->field)='array'
+      THEN raw->'fields'->field ELSE jsonb_build_array(raw->'fields'->field) END) WITH ORDINALITY AS parts(item,seq)
+    CROSS JOIN LATERAL (SELECT CASE WHEN field<>'body' AND jsonb_typeof(item->'name')='string' THEN item->>'name' END AS label,
+      coalesce(item->>'link',item->>'url',CASE WHEN field='links' AND jsonb_typeof(item)='string' THEN item#>>'{}' END) AS href) ref
+    WHERE (href IS NULL AND label IS NOT NULL OR href ~ '^https://[a-zA-Z0-9.-]+/[^?#[:space:]]*$'
+      AND href !~* '(token|secret|signature|password|open-apis)') ORDER BY field,seq) AS links
+FROM public.query_shared b JOIN public.okr_logs l USING(snapshot_id,source_key)
+JOIN public.snapshots s ON s.id=b.snapshot_id
+CROSS JOIN LATERAL (SELECT s.data->'raw'->'logs'->l.position AS raw,
+  s.data->'logs'->l.position AS original,
+  ARRAY(SELECT k.kr_id FROM public.okr_log_krs k WHERE k.snapshot_id=l.snapshot_id
+    AND k.log_id=l.record_id ORDER BY k.position) AS links) x
+JOIN public.query_shared_cells pc ON pc.snapshot_id=l.snapshot_id AND pc.record_id=l.record_id AND pc.role_name='logs'
+CROSS JOIN LATERAL (SELECT coalesce(cells->>'body','') AS plain) proof
+CROSS JOIN LATERAL (SELECT cells->>'reportedProgress' AS progress,
+  ARRAY(SELECT m[1] FROM regexp_matches(plain,'(?:进度|完成度|完成率)[：:[:space:]]*([0-9]+(?:[.][0-9]+)?)[[:space:]]*%','g') m) AS inferred) p
+WHERE raw->>'record_id'=l.record_id AND raw#>>'{fields,date}' IS NOT DISTINCT FROM l.business_date_raw
+  AND (nullif(l.business_date_raw,'') IS NULL OR l.business_date_raw ~ '^[0-9]{12,13}$')
+  AND original @> jsonb_build_object('recordId',l.record_id,'body',l.body,'author',l.author)
+  AND original->'krIds'=to_jsonb(links)
+  AND coalesce(pc.refs->'krIds','[]')=to_jsonb(links)
+  AND NOT EXISTS (SELECT FROM public.okr_log_authors a WHERE a.snapshot_id=l.snapshot_id
+    AND a.log_id=l.record_id AND a.person_id IS NOT NULL AND NOT coalesce(pc.refs->'author' ? a.person_id,false))
+  AND original->'reportedProgress' IS NOT DISTINCT FROM to_jsonb(l.reported_progress)
+  AND plain=l.body
+  AND l.author=coalesce((SELECT string_agg(nullif(p.name,''),'；' ORDER BY seq)
+      FROM jsonb_array_elements_text(pc.refs->'author') WITH ORDINALITY ref(item,seq)
+      JOIN public.okr_people p ON p.snapshot_id=l.snapshot_id AND p.record_id=item),cells->>'author','')
+  AND l.reported_progress IS NOT DISTINCT FROM CASE
+    WHEN progress ~ '^[0-9]+([.][0-9]+)?%?$' THEN rtrim(progress,'%')::float8 *
+      CASE WHEN b.log_unit='ratio' AND right(progress,1)<>'%' THEN 100 ELSE 1 END
+    WHEN progress IS NULL AND cardinality(links)=1 AND cardinality(inferred)=1
+      AND inferred[1]::numeric<=100 THEN inferred[1]::float8 END;
+
 -- Recheck effective privileges at connection time as well as during provisioning.
 CREATE OR REPLACE VIEW query_api.isolated WITH (security_barrier) AS
 SELECT NOT EXISTS (
@@ -540,7 +776,7 @@ SELECT NOT EXISTS (
           has_table_privilege(r.oid,c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
           OR has_any_column_privilege(r.oid,c.oid,'UPDATE,INSERT,REFERENCES')
           OR (rolname='okr_query' AND has_any_column_privilege(r.oid,c.oid,'SELECT') AND NOT (
-            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','author_counts','analysis','focus','progress','progress_logs','isolated',
+            n.nspname='query_api' AND c.relname IN ('nodes','edges','people','statistics','filtered_statistics','logs','authors','author_counts','analysis','focus','progress','progress_logs','isolated','shared_snapshot','shared_nodes','shared_logs','shared_people',
               'sync_schedule','app_state','okr_week_rules','week_releases','okr_week_versions','okr_week_krs','okr_week_hits','okr_week_logs','okr_week_updates','okr_week_update_hits','okr_week_supplements','okr_logs','okr_log_created_times','okr_log_krs','okr_snapshots','okr_nodes','okr_edges','okr_node_people','published_reports','report_focus_edits','report_pages','report_page_krs','report_reconciliations','publications','legacy_report_releases')
             AND c.relkind='v' AND c.relowner=to_regrole('okr_query_owner')
             AND coalesce(c.reloptions @> ARRAY['security_barrier=true'],false)
@@ -552,6 +788,7 @@ SELECT NOT EXISTS (
 ) AS ok;
 
 GRANT USAGE ON SCHEMA query_api TO okr_query;
+GRANT SELECT ON query_api.shared_snapshot,query_api.shared_people,query_api.shared_nodes,query_api.shared_logs TO okr_query;
 GRANT SELECT ON query_api.progress_logs,query_api.sync_schedule,
   query_api.app_state,
   query_api.okr_week_rules,

@@ -1,3 +1,4 @@
+import { sharedEvidence } from "./chat-shared";
 import { BusinessUnavailable } from "./query-db";
 import { z } from "zod";
 import { analyzeRisk, type RiskDisplay } from "./agent-risk";
@@ -249,6 +250,7 @@ export async function sendChat(req: Request, accountId: string) {
                 );
             const scope =
               typeof decision === "string" ? scopeFor(policy) : decision;
+            if (turn.shared) scope.shared = turn.shared;
             async function authorized() {
               return (
                 (await chatActor(
@@ -346,6 +348,23 @@ export async function sendChat(req: Request, accountId: string) {
                 drafts: [],
               }
           : undefined;
+        const source = result.status === "completed" && result.sources[0];
+        const shared = source && source.type === "shared" ? source : undefined;
+        const expected = result.content;
+        async function stillVisible() {
+          return (
+            shared &&
+            (
+              await sharedEvidence(
+                accountId,
+                conversationId,
+                cookie(req),
+                shared,
+              ).catch(() => null)
+            )?.content === expected
+          );
+        }
+        if (shared && !(await stillVisible())) controller.abort();
         const saved = await finishAnswer(
           accountId,
           turn,
@@ -357,6 +376,8 @@ export async function sendChat(req: Request, accountId: string) {
           signal,
         );
         if (!disconnected) {
+          if (shared && saved && !signal.aborted && !(await stillVisible()))
+            controller.abort();
           if (turn.risk) {
             const current =
               saved && !signal.aborted ? await replay(categories) : null;
@@ -388,6 +409,7 @@ export async function sendChat(req: Request, accountId: string) {
               kind,
               content,
               sources,
+              ...(shared && { noMemory: true }),
               ...("blocked" in result &&
                 result.blocked && {
                   question: blockedQuestion,

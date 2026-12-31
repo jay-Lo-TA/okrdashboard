@@ -264,6 +264,10 @@ test("原生 PostgreSQL 专用检索账号", async (t) => {
           views.map((v) => v.relname),
           [
             ...Object.keys(columns),
+            "shared_snapshot",
+            "shared_logs",
+            "shared_people",
+            "shared_nodes",
             "progress_logs",
             "sync_schedule",
             "app_state",

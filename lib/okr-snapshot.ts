@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { refs, sourceKey, text, type RecordRow } from "./feishu";
+import { isDeepStrictEqual } from "node:util";
+import { normalize, refs, sourceKey, text, type RecordRow } from "./feishu";
 import { reconcileLogCreation } from "./log-created-times";
 import { collectWeekSupplements } from "./week-supplements";
 import type { Snapshot, Source } from "./types";
@@ -281,16 +282,52 @@ export async function writeObservations(
   return true;
 }
 
+// A projection and its relational copy are not independent evidence.
+// Replay the mapped fields before insertion. Preserve a conflicting capture
+// for its original job, but exclude it from homepage sharing.
+async function consistentCapture(
+  tx: Transaction,
+  configId: string,
+  data: Snapshot,
+) {
+  const [config] = (
+    await tx.query(
+      "SELECT data->'tables' AS tables FROM configurations WHERE id=$1 AND kind='source'",
+      [configId],
+    )
+  ).rows as Pick<Source, "tables">[];
+  if (!config?.tables) return false;
+  try {
+    const rebuilt = normalize(
+      { url: data.source, tables: config.tables },
+      data.raw as Record<string, RecordRow[]>,
+      data.versions,
+      data.catalog,
+    );
+    const comparable = (s: Snapshot) =>
+      JSON.parse(JSON.stringify([s.graph.nodes, s.logs]));
+    return isDeepStrictEqual(comparable(data), comparable(rebuilt));
+  } catch {
+    return false;
+  }
+}
+
 export async function writeSnapshot(
   tx: Transaction,
   id: string,
   data: Snapshot,
   configId?: string,
 ) {
+  const stored =
+    configId &&
+    data.sourceKey?.startsWith("feishu:") &&
+    !(await consistentCapture(tx, configId, data))
+      ? { ...data, sharedProjectionInvalid: true }
+      : data;
   const inserted = await tx.query(
     `INSERT INTO snapshots(id,source_config_id,data,created_at) VALUES($1,$2,$3,clock_timestamp())
      ON CONFLICT(id) DO NOTHING RETURNING id`,
-    [id, configId ?? null, data],
+    [id, configId ?? null, stored],
   );
   if (!inserted.rows.length) return false;
   const written = await writeObservations(tx, id, data);

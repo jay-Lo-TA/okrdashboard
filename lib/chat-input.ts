@@ -51,6 +51,38 @@ export function privateRequest(content: string) {
   return record.test(target) || memory.test(target);
 }
 
+// Use the same boundary for approved report text, graph labels, shared
+// evidence and model input. Keep ordinary prose and public HTTPS addresses.
+export function safeBusinessText(value: string) {
+  const cleaned = value
+    .replace(/https?:\/\/[^\s；，。]+/gi, (raw) => {
+      try {
+        const url = new URL(raw);
+        if (
+          !url.username &&
+          !url.password &&
+          ![...url.searchParams.keys()].some((key) =>
+            /(?:sig(?:nature)?|credential|token|secret|password|key|auth|policy)$/i.test(
+              key,
+            ),
+          ) &&
+          !/(?:sig(?:nature)?|credential|token|secret|password|key|auth|policy)=/i.test(
+            url.hash,
+          )
+        )
+          return raw;
+      } catch {
+        /* malformed URL */
+      }
+      return "[已隐藏]";
+    })
+    .replace(
+      /(?:authorization|cookie|password|token|secret|api[_-]?key|signature|凭证|密钥|密码)\s*[:=：][^；\n\r]*|bearer\s+[^\s；]+/gi,
+      "[已隐藏]",
+    );
+  return privateRequest(cleaned) ? "[受保护内容]" : cleaned;
+}
+
 export function blockedMemory(content: string) {
   return (
     content.includes(blockedQuestion) ||

@@ -69,6 +69,9 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
   );
   const old = snapshot(),
     current = snapshot();
+  // Different snapshots in this fixture represent the same Base and tables.
+  old.sourceKey = current.sourceKey = "feishu:" + digest("fixture");
+  process.env.OKR_GRAPH_READ = "legacy"; // Keep exercising legacy reads even with provenance metadata.
   const syncedAt = "2026-11-02T03:00:00Z";
   current.graph.snapshot.extractedAt = syncedAt;
   current.raw = { secret: "原始整表" };
@@ -102,6 +105,10 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     current,
   ]);
   await db.transaction((tx) => writeObservations(tx, run.snapshotId, old));
+  await query(
+    "INSERT INTO okr_snapshots(snapshot_id,source_key,source_url,observed_at) VALUES($1,$2,$3,$4)",
+    [graphId, current.sourceKey, current.source, syncedAt],
+  );
   await query(
     "INSERT INTO reports(id,snapshot_id,data) VALUES($1,$2,$3),($4,$5,$6)",
     [reportId, run.snapshotId, report, draftId, graphId, draft],
@@ -195,11 +202,14 @@ test("首页问答只读本会话上文和公开数据，校验范围、身份�
     member,
     retry,
     answer(
-      { kind: "relations", node: "k1" },
+      { kind: "relations", node: "引用1" },
       "支撑目标一、目标二。[伪造来源](https://example.invalid/preview)",
     ),
   );
-  assert.deepEqual(requests[2].history[0].sources, result.sources);
+  assert.deepEqual(requests[2].history[0].sources, [
+    { type: "report", target: { type: "kr", id: "引用1" } },
+  ]);
+  assert.ok(!JSON.stringify(requests).includes(reportId));
   assert.equal(requests[2].history.length, 1);
   assert.equal(requests[3].graph.nodes[0].paths.length, 2);
   assert.match(relation.content, /目标一、目标二/);
